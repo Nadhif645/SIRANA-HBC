@@ -1,5 +1,6 @@
 import type { Metadata } from 'next'
 import './globals.css'
+import { AppDialogProvider } from '@/app/dialog-provider'
 
 export const metadata: Metadata = {
   title: 'SIRANA HBC | Layanan Sarana dan Prasarana',
@@ -9,7 +10,7 @@ export const metadata: Metadata = {
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
   return (
     <html lang="id">
-      <body>{children}</body>
+      <body><AppDialogProvider>{children}</AppDialogProvider></body>
     </html>
   )
 }

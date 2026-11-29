@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1310 490" role="img" aria-labelledby="title desc">
+  <title id="title">Denah lantai 1 SMP Habibi Bina Cendikia</title>
+  <desc id="desc">Koridor dan tangga berada di sisi kiri. Area ruangan mengikuti denah sekolah.</desc>
+  <rect width="1310" height="490" rx="12" fill="#f4f7f4"/>
+  <g transform="translate(0 -20)">
+    <path d="M48 34H1262V497H48Z" fill="#fff" stroke="#66766d" stroke-width="3"/>
+    <path d="M48 61H1262M48 477H1262M48 497H1262" fill="none" stroke="#a7b2ab" stroke-width="2"/>
+    <path d="M186 61V316M232 61V316M186 316V477M232 316V477" fill="none" stroke="#7d8c83" stroke-width="3"/>
+    <path d="M94 316H232V477H94Z" fill="#f0f3f0" stroke="#7d8c83" stroke-width="3"/>
+    <path d="M94 334H186M94 352H186M94 370H186M94 388H186M94 406H186M94 424H186M140 316V424" fill="none" stroke="#a7b2ab" stroke-width="2"/>
+    <path d="M253 76V461" fill="none" stroke="#a7b2ab" stroke-width="2" stroke-dasharray="5 8"/>
+    <g font-family="Arial, Helvetica, sans-serif" fill="#637268" text-anchor="middle">
+      <text x="209" y="248" font-size="16" font-weight="700" transform="rotate(-90 209 248)">KORIDOR</text>
+      <text x="163" y="454" font-size="16" font-weight="700">TANGGA</text>
+    </g>
+  </g>
+</svg>

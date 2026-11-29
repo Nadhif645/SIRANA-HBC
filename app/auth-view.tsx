@@ -14,19 +14,21 @@ function translateAuthError(message: string) {
   if (normalized.includes('email rate limit exceeded')) return 'Batas pengiriman email tercapai. Coba lagi nanti.'
   if (normalized.includes('invalid email') || normalized.includes('email address is invalid')) return 'Format email tidak valid.'
   if (normalized.includes('password') && normalized.includes('at least')) return 'Kata sandi terlalu pendek. Gunakan minimal 8 karakter.'
-  return message
+  return 'Permintaan akun gagal diproses. Periksa koneksi dan data, lalu coba lagi.'
 }
 
 export function AuthView({ configurationError }: { configurationError: string }) {
   const [mode, setMode] = useState<'login' | 'signup'>('login')
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState('')
+  const [messageIsError, setMessageIsError] = useState(false)
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (!supabase) return
     setBusy(true)
     setMessage('')
+    setMessageIsError(false)
     const form = new FormData(event.currentTarget)
     const email = String(form.get('email') ?? '').trim().toLowerCase()
     const password = String(form.get('password') ?? '')
@@ -51,7 +53,10 @@ export function AuthView({ configurationError }: { configurationError: string })
       error = result.error?.message ?? null
     }
 
-    if (error) setMessage(translateAuthError(error))
+    if (error) {
+      setMessage(translateAuthError(error))
+      setMessageIsError(true)
+    }
     setBusy(false)
   }
 
@@ -67,16 +72,24 @@ export function AuthView({ configurationError }: { configurationError: string })
         {configurationError && <p className="auth-message auth-error" role="alert">{configurationError}</p>}
         <form className="auth-form" onSubmit={submit}>
           {mode === 'signup' && <>
-            <label className="field"><span>Nama lengkap</span><input name="fullName" autoComplete="name" required /></label>
+            <label className="field"><span>Nama lengkap</span><input name="fullName" autoComplete="name" required onInvalid={(event) => event.currentTarget.setCustomValidity('Nama lengkap wajib diisi.')} onInput={(event) => event.currentTarget.setCustomValidity('')} /></label>
             <label className="field"><span>Daftar sebagai</span><select name="requestedRole" defaultValue="guru"><option value="guru">Guru / Wali Kelas</option><option value="sarpras">Wakasek Sarpras</option><option value="kepsek">Kepala Sekolah</option></select></label>
           </>}
-          <label className="field"><span>Email</span><input name="email" type="email" autoComplete="email" required /></label>
-          <label className="field"><span>Kata sandi</span><input name="password" type="password" autoComplete={mode === 'login' ? 'current-password' : 'new-password'} minLength={8} required /></label>
-          {message && <p className="auth-message" role="status">{message}</p>}
+          <label className="field"><span>Email</span><input name="email" type="email" autoComplete="email" required
+            onInvalid={(event) => event.currentTarget.setCustomValidity(event.currentTarget.validity.valueMissing
+              ? 'Email wajib diisi.'
+              : 'Masukkan alamat email yang valid, misalnya nama@sekolah.id.')}
+            onInput={(event) => event.currentTarget.setCustomValidity('')} /></label>
+          <label className="field"><span>Kata sandi</span><input name="password" type="password" autoComplete={mode === 'login' ? 'current-password' : 'new-password'} minLength={8} required
+                      onInvalid={(event) => event.currentTarget.setCustomValidity(event.currentTarget.validity.valueMissing
+                        ? 'Kata sandi wajib diisi.'
+                        : 'Kata sandi harus berisi minimal 8 karakter.')}
+                      onInput={(event) => event.currentTarget.setCustomValidity('')} /></label>
+          {message && <p className={`auth-message${messageIsError ? ' auth-error' : ''}`} role={messageIsError ? 'alert' : 'status'}>{message}</p>}
           <button className="button button-primary button-wide" type="submit" disabled={busy || !supabase}>{busy ? 'Memproses…' : mode === 'login' ? 'Masuk' : 'Kirim pendaftaran'}</button>
         </form>
         <p className="auth-switch">{mode === 'login' ? 'Belum punya akun?' : 'Sudah punya akun?'}{' '}
-          <button type="button" onClick={() => { setMode(mode === 'login' ? 'signup' : 'login'); setMessage('') }}>{mode === 'login' ? 'Daftar' : 'Masuk'}</button>
+          <button type="button" onClick={() => { setMode(mode === 'login' ? 'signup' : 'login'); setMessage(''); setMessageIsError(false) }}>{mode === 'login' ? 'Daftar' : 'Masuk'}</button>
         </p>
       </section>
     </main>

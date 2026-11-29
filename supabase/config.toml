@@ -1,0 +1,5 @@
+[functions.admin-delete-damage-tickets]
+verify_jwt = false
+
+[functions.super-action]
+verify_jwt = false

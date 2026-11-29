@@ -1,7 +1,8 @@
 'use client'
 
-import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
 import Image from 'next/image'
+import { createPortal } from 'react-dom'
 import {
   Archive,
   ArrowRight,
@@ -9,6 +10,8 @@ import {
   Building2,
   CalendarDays,
   Check,
+  ChevronLeft,
+  ChevronRight,
 
   CircleHelp,
   ClipboardCheck,
@@ -31,10 +34,13 @@ import {
 
   Users,
   X,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react'
 import { AuthView } from '@/app/auth-view'
 import { BrandLogo } from '@/app/brand-logo'
 import { supabase } from '@/lib/supabase'
+import { useAppDialogs } from '@/app/dialog-provider'
 
 type Role = 'guru' | 'sarpras' | 'kepsek' | 'admin'
 type RoomStatus = 'tersedia' | 'tentatif'
@@ -53,7 +59,8 @@ type BookingStatus =
   | 'disetujui'
   | 'ditolak'
   | 'dibatalkan'
-type View = 'dashboard' | 'tickets' | 'new-ticket' | 'booking' | 'dataset' | 'reviews' | 'rooms' | 'accounts'
+type View = 'dashboard' | 'tickets' | 'new-ticket' | 'booking' | 'dataset' | 'reviews' | 'loans' | 'rooms' | 'accounts' | 'revision-archives'
+type LoanStatus = 'diajukan' | 'verifikasi_sarpras' | 'menunggu_kepsek' | 'disetujui' | 'ditolak' | 'dipinjam' | 'menunggu_verifikasi_kembali' | 'dikembalikan'
 type AccountApprovalStatus = 'pending' | 'approved' | 'rejected'
 
 interface Room {
@@ -67,11 +74,26 @@ interface Room {
   occupiedFrom: string | null
   occupiedUntil: string | null
   facilities: string
+  floorplanFloor?: 1 | 2 | 3 | null
+  floorplanPosition?: 1 | 2 | 3 | null
+}
+
+interface DamagePhoto {
+  name: string
+  path: string
+  url: string
+}
+
+interface PhotoSelection {
+  name: string
+  data: string
+  file: File
 }
 
 interface Ticket {
   id: string
   number: string
+  isArchived: boolean
   title: string
   category: string
   equipment: string
@@ -84,15 +106,14 @@ interface Ticket {
   description: string
   requesterId: string | null
   requesterName: string
-  photoName: string | null
-  photoData: string | null
-  photoPath: string | null
+  photos: DamagePhoto[]
   createdAt: string
   status: TicketStatus
   rejectionNote?: string | null
   rejectionStage?: TicketStatus | null
   sarprasReport?: string | null
   sarprasReportPath?: string | null
+  revisionDeclinedAt: string | null
 }
 
 interface InventoryItem {
@@ -100,7 +121,10 @@ interface InventoryItem {
   roomId: string
   name: string
   quantity: number | null
+  currentQuantity: number | null
   activeDamagedQuantity: number
+  activeLoanedQuantity: number
+  minimumStock: number
   isActive: boolean
 }
 
@@ -122,7 +146,77 @@ interface Booking {
   rejectionStage?: BookingStatus | null
   sarprasReport?: string | null
   sarprasReportPath?: string | null
+  revisionDeclinedAt: string | null
+  isArchived?: boolean
+  archivedAt?: string | null
+  archiveReason?: string | null
 }
+
+interface ItemLoan {
+  id: string
+  itemId: string
+  sourceRoomId: string
+  destinationRoomId: string
+  requestedBy: string
+  requesterName: string
+  quantity: number
+  reason: string
+  expectedReturnDate: string
+  status: LoanStatus
+  decisionNote: string | null
+  sarprasReport: string | null
+  sarprasReportPath: string | null
+  revisionDeclinedAt: string | null
+  createdAt: string
+  returnedAt: string | null
+  rejectionStage?: LoanStatus | null
+  returnPhotoPaths?: string[]
+  returnPhotos?: DamagePhoto[]
+  isArchived?: boolean
+  archivedAt?: string | null
+  archiveReason?: string | null
+}
+
+interface SubmissionRevisionArchive {
+  id: number
+  submission_kind: 'ticket' | 'booking' | 'loan' | 'procurement'
+  submission_id: string
+  version_number: number
+  snapshot: Record<string, unknown>
+  archived_at: string
+  archived_by: string | null
+}
+
+interface TicketAuditEntry {
+  id: number
+  ticket_id: string
+  ticket_number: string
+  action: string
+  actor_role: string | null
+  reason: string | null
+  occurred_at: string
+}
+
+interface ProcurementRequest {
+  id: string
+  itemId: string
+  requestedBy: string
+  requestedQuantity: number
+  stockAtRequest: number
+  minimumStockAtRequest: number
+  reason: string
+  status: 'menunggu_kepsek' | 'disetujui' | 'ditolak' | 'selesai'
+  decisionNote: string | null
+  receivedQuantity: number | null
+  revisionDeclinedAt: string | null
+  createdAt: string
+  updatedAt: string
+  isArchived?: boolean
+  archivedAt?: string | null
+  archiveReason?: string | null
+}
+
+type ManagedHistoryKind = 'booking' | 'loan' | 'procurement' | 'revision_archive'
 
 interface ManagedAccount {
   id: string
@@ -144,12 +238,21 @@ interface PrototypeData {
 }
 
 interface RecommendationDraft {
-  kind: 'ticket' | 'booking'
+  kind: 'ticket' | 'booking' | 'loan'
   id: string
   title: string
   reference: string
   details: string[]
 }
+
+type RevisionTarget =
+  | { kind: 'ticket'; record: Ticket }
+  | { kind: 'booking'; record: Booking }
+  | { kind: 'loan'; record: ItemLoan }
+  | { kind: 'procurement'; record: ProcurementRequest }
+
+type RevisionValues = Record<string, string>
+type RevisionFiles = { bookingLetter: File | null; photos: File[] }
 
 
 const ROLES: { id: Role; label: string; description: string }[] = [
@@ -206,8 +309,10 @@ const NAVIGATION: { id: View; label: string; icon: typeof LayoutDashboard; roles
   { id: 'booking', label: 'Booking ruangan', icon: CalendarDays, roles: ['guru', 'sarpras', 'kepsek', 'admin'] },
   { id: 'dataset', label: 'Dataset', icon: Building2, roles: ['guru', 'sarpras', 'kepsek', 'admin'] },
   { id: 'reviews', label: 'Perlu ditinjau', icon: ClipboardCheck, roles: ['sarpras', 'kepsek'] },
+  { id: 'loans', label: 'Peminjaman barang', icon: Archive, roles: ['guru', 'sarpras', 'kepsek', 'admin'] },
   { id: 'rooms', label: 'Data ruangan', icon: Building2, roles: ['sarpras', 'admin'] },
   { id: 'accounts', label: 'Kelola akun', icon: Users, roles: ['admin'] },
+  { id: 'revision-archives', label: 'Arsip revisi', icon: FileText, roles: ['admin'] },
 ]
 
 function todayLocal() {
@@ -303,10 +408,10 @@ async function downloadReportXlsx(filename: string, title: string, columns: stri
   window.setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
-function printReport(title: string, columns: string[], rows: string[][], groups?: ReportGroup[]) {
+function printReport(title: string, columns: string[], rows: string[][], onAlert: (message: string) => void, groups?: ReportGroup[]) {
   const printWindow = window.open('', '_blank')
   if (!printWindow) {
-    window.alert('Izinkan pop-up untuk membuka laporan dan menyimpannya sebagai PDF.')
+    onAlert('Izinkan pop-up untuk membuka laporan dan menyimpannya sebagai PDF.')
     return
   }
   const renderTable = (tableRows: string[][]) => tableRows.length === 0
@@ -327,6 +432,7 @@ function ReportExportActions({ title, filename, columns, rows, groups }: {
   groups?: ReportGroup[]
 }) {
   const [exporting, setExporting] = useState(false)
+  const dialogs = useAppDialogs()
 
   async function exportExcel() {
     if (exporting) return
@@ -334,14 +440,14 @@ function ReportExportActions({ title, filename, columns, rows, groups }: {
     try {
       await downloadReportXlsx(filename, title, columns, rows, groups)
     } catch {
-      window.alert('File Excel gagal dibuat. Coba lagi atau muat ulang halaman.')
+      await dialogs.alert('File Excel gagal dibuat. Coba lagi atau muat ulang halaman.')
     } finally {
       setExporting(false)
     }
   }
 
   return <div className="report-export-actions" aria-label={`Unduh ${title}`}>
-    <button className="button button-quiet" type="button" disabled={rows.length === 0} onClick={() => printReport(title, columns, rows, groups)}><FileDown size={15} />PDF</button>
+    <button className="button button-quiet" type="button" disabled={rows.length === 0} onClick={() => printReport(title, columns, rows, (message) => { void dialogs.alert(message) }, groups)}><FileDown size={15} />PDF</button>
     <button className="button button-quiet" type="button" disabled={rows.length === 0 || exporting} onClick={exportExcel}><FileSpreadsheet size={15} />{exporting ? 'Menyiapkan…' : 'Excel'}</button>
   </div>
 }
@@ -355,12 +461,82 @@ function formatDate(value: string) {
   }).format(new Date(`${value}T12:00:00`))
 }
 
+function RevisionChoices({ createdAt, declinedAt, eligible, onRevise, onDecline }: {
+  createdAt: string
+  declinedAt: string | null
+  eligible: boolean
+  onRevise: () => void
+  onDecline: () => void
+}) {
+  const age = Date.now() - new Date(createdAt).getTime()
+  if (declinedAt) return <div className="revision-choice"><span>Revisi</span><strong className="revision-declined-saved"><Check size={13} aria-hidden="true" />Tidak revisi</strong></div>
+  if (!eligible || !withinRevisionWindow(createdAt, declinedAt)) {
+    return <div className="revision-choice"><span>Revisi</span><small>{age > 3 * 24 * 60 * 60 * 1000 ? 'Batas 3 hari lewat' : 'Sudah ditinjau'}</small></div>
+  }
+  return <div className="revision-choice"><span>Revisi</span><div>
+    <button className="table-action revision-action-revise" type="button" onClick={onRevise}>Revisi</button>
+    <button className="table-action revision-action-decline" type="button" onClick={onDecline}>Tidak revisi</button>
+  </div></div>
+}
+
+function currentInventoryQuantity(quantity: number | null, damaged: number, loaned: number) {
+  return quantity === null ? null : Math.max(0, quantity - damaged - loaned)
+}
+
+function withinRevisionWindow(createdAt: string, declinedAt: string | null) {
+  const age = Date.now() - new Date(createdAt).getTime()
+  return !declinedAt && Number.isFinite(age) && age >= 0 && age <= 3 * 24 * 60 * 60 * 1000
+}
+
+function setIndonesianValidationMessage(event: { target: EventTarget }) {
+  const field = event.target
+  if (!(field instanceof HTMLInputElement || field instanceof HTMLSelectElement || field instanceof HTMLTextAreaElement)) return
+  const validity = field.validity
+  let message = ''
+
+  if (validity.valueMissing) {
+    message = field instanceof HTMLSelectElement ? 'Pilih salah satu pilihan.' : 'Kolom ini wajib diisi.'
+  } else if (validity.rangeOverflow && field.name === 'quantity') {
+    const maximum = field instanceof HTMLInputElement ? field.max : ''
+    message = `Jumlah yang dipinjam tidak boleh melebihi stok tersedia (${maximum}).`
+  } else if (validity.rangeUnderflow && field.name === 'quantity') {
+    message = 'Jumlah yang dipinjam minimal 1 unit.'
+  } else if (validity.rangeUnderflow && field.type === 'date') {
+    message = 'Tanggal pengembalian tidak boleh sebelum hari ini.'
+  } else if (validity.tooShort && field.name === 'reason') {
+    const minimum = field instanceof HTMLTextAreaElement || field instanceof HTMLInputElement ? field.minLength : 5
+    message = `Alasan peminjaman harus diisi minimal ${minimum} karakter.`
+  } else if (validity.stepMismatch) {
+    message = 'Masukkan jumlah dalam bilangan bulat.'
+  }
+  if (!message) message = 'Periksa kembali isian ini.'
+
+  field.setCustomValidity(message)
+}
+
+function clearIndonesianValidationMessage(event: { target: EventTarget }) {
+  const field = event.target
+  if (field instanceof HTMLInputElement || field instanceof HTMLSelectElement || field instanceof HTMLTextAreaElement) {
+    field.setCustomValidity('')
+  }
+}
+
 function formatShortDate(value: string) {
   return new Intl.DateTimeFormat('id-ID', {
     day: 'numeric',
     month: 'short',
     year: 'numeric',
   }).format(new Date(value))
+}
+
+function loanLateDays(expectedReturnDate: string, returnedAt: string | null, status: LoanStatus, now: number) {
+  if (!returnedAt && !['dipinjam', 'menunggu_verifikasi_kembali'].includes(status)) return 0
+  const dueDate = new Date(`${expectedReturnDate}T00:00:00`)
+  const comparisonDate = returnedAt ? new Date(returnedAt) : new Date(now)
+  if (!Number.isFinite(dueDate.getTime()) || !Number.isFinite(comparisonDate.getTime())) return 0
+  const dueDay = Date.UTC(dueDate.getFullYear(), dueDate.getMonth(), dueDate.getDate())
+  const comparisonDay = Date.UTC(comparisonDate.getFullYear(), comparisonDate.getMonth(), comparisonDate.getDate())
+  return Math.max(0, Math.floor((comparisonDay - dueDay) / 86_400_000))
 }
 
 function formatTime(value: string) {
@@ -437,6 +613,10 @@ function roleLabel(role: Role) {
   return ROLES.find((item) => item.id === role)?.label ?? 'Guru / Wali Kelas'
 }
 
+function loanStatusLabel(status: LoanStatus) {
+  return ({ diajukan: 'Diajukan', verifikasi_sarpras: 'Verifikasi Sarpras', menunggu_kepsek: 'Menunggu Kepala Sekolah', disetujui: 'Disetujui', ditolak: 'Ditolak', dipinjam: 'Dipinjam', menunggu_verifikasi_kembali: 'Menunggu verifikasi pengembalian', dikembalikan: 'Dikembalikan' } as Record<LoanStatus, string>)[status]
+}
+
 function statusClass(status: string) {
   if (['selesai', 'disetujui', 'proses_perbaikan'].includes(status)) return 'status status-green'
   if (status === 'ditolak') return 'status status-danger'
@@ -445,7 +625,23 @@ function statusClass(status: string) {
   return 'status status-teal'
 }
 
+async function edgeFunctionErrorMessage(error: unknown, fallback: string) {
+  if (error && typeof error === 'object' && 'context' in error && error.context instanceof Response) {
+    try {
+      const body = await error.context.clone().json() as { message?: unknown }
+      if (typeof body.message === 'string' && body.message.trim()) return `${fallback} ${body.message}`
+    } catch {
+      // Use the function client's message when the response is not JSON.
+    }
+  }
+  const message = error && typeof error === 'object' && 'message' in error && typeof error.message === 'string'
+    ? error.message
+    : ''
+  return message ? `${fallback} Detail: ${message}` : fallback
+}
+
 function formatActionError(error: { code?: string; message?: string }, fallback: string) {
+  if (error.message?.includes('Jumlah rusak aktif pada dataset tidak konsisten')) return 'Laporan sedang di proses tidak bisa dihapus.'
   if (error.code === '23505') return 'Data dengan nilai tersebut sudah digunakan. Gunakan nilai lain.'
   if (error.code === '23503') return 'Data masih digunakan oleh catatan lain dan tidak dapat dihapus.'
   if (error.code === '42501') return 'Akun ini tidak memiliki izin untuk melakukan tindakan tersebut.'
@@ -535,8 +731,15 @@ function createRecommendationPdf(title: string, reference: string, details: stri
 }
 
 export default function HomePage() {
+  const dialogs = useAppDialogs()
   const [data, setData] = useState<PrototypeData>({ role: 'guru', rooms: [], tickets: [], bookings: [], accounts: [] })
   const [inventoryItems, setInventoryItems] = useState<InventoryItem[]>([])
+  const [itemLoans, setItemLoans] = useState<ItemLoan[]>([])
+  const [procurementRequests, setProcurementRequests] = useState<ProcurementRequest[]>([])
+  const [ticketAudit, setTicketAudit] = useState<TicketAuditEntry[]>([])
+  const [revisionArchives, setRevisionArchives] = useState<SubmissionRevisionArchive[]>([])
+  const [revisionArchivesLoading, setRevisionArchivesLoading] = useState(false)
+  const [revisionArchivesError, setRevisionArchivesError] = useState('')
   const [ready, setReady] = useState(false)
   const [authLoading, setAuthLoading] = useState(Boolean(supabase))
   const [authUser, setAuthUser] = useState<{ id: string; email: string } | null>(null)
@@ -554,14 +757,19 @@ export default function HomePage() {
   const [bookingSubmitting, setBookingSubmitting] = useState(false)
   const [now, setNow] = useState(() => Date.now())
   const [openDocument, setOpenDocument] = useState<{ name: string; url: string } | null>(null)
-  const [openPhoto, setOpenPhoto] = useState<{ name: string; url: string } | null>(null)
+  const [openPhoto, setOpenPhoto] = useState<{ name: string; photos: DamagePhoto[]; index: number } | null>(null)
+  const [photoZoom, setPhotoZoom] = useState(1)
+  const [photoPan, setPhotoPan] = useState({ x: 0, y: 0 })
+  const [photoDragging, setPhotoDragging] = useState(false)
+  const photoDragOrigin = useRef<{ pointerId: number; pointerX: number; pointerY: number; panX: number; panY: number } | null>(null)
   const [recommendationDraft, setRecommendationDraft] = useState<RecommendationDraft | null>(null)
   const [recommendationMode, setRecommendationMode] = useState<'text' | 'upload'>('text')
   const [recommendationText, setRecommendationText] = useState('')
   const [recommendationPdf, setRecommendationPdf] = useState<File | null>(null)
   const [recommendationSubmitting, setRecommendationSubmitting] = useState(false)
+  const [revisionTarget, setRevisionTarget] = useState<RevisionTarget | null>(null)
   const previousFocus = useRef<HTMLElement | null>(null)
-  const [photo, setPhoto] = useState<{ name: string; data: string; file: File } | null>(null)
+  const [photo, setPhoto] = useState<PhotoSelection[]>([])
 
   useEffect(() => {
     const interval = window.setInterval(() => setNow(Date.now()), 30000)
@@ -610,7 +818,7 @@ export default function HomePage() {
         setReady(true)
         return
       }
-      const [roomsResult, bookingsResult, ticketsResult, inventoryResult, profilesResult] = await Promise.all([
+      const [roomsResult, bookingsResult, ticketsResult, inventoryResult, loansResult, procurementResult, auditResult, profilesResult] = await Promise.all([
         supabase!.from('rooms').select('*').order('name'),
         Promise.all([
           supabase!.from('room_bookings').select('*').order('booking_date').order('start_time'),
@@ -618,11 +826,14 @@ export default function HomePage() {
         ]),
         supabase!.from('damage_tickets').select('*').order('created_at', { ascending: false }),
         supabase!.from('room_inventory_items').select('*').eq('is_active', true).order('name'),
+        supabase!.from('room_item_loans').select('*').order('created_at', { ascending: false }),
+        supabase!.from('inventory_procurement_requests').select('*').order('created_at', { ascending: false }),
+        supabase!.from('damage_ticket_audit').select('id,ticket_id,ticket_number,action,actor_role,reason,occurred_at').order('occurred_at', { ascending: false }),
         role === 'admin' ? supabase!.from('profiles').select('*').order('created_at', { ascending: false }) : Promise.resolve({ data: [], error: null }),
       ])
       if (!active) return
       const [bookingDetailsResult, bookingSlotsResult] = bookingsResult
-      const failure = roomsResult.error ?? bookingDetailsResult.error ?? bookingSlotsResult.error ?? ticketsResult.error ?? inventoryResult.error ?? profilesResult.error
+      const failure = roomsResult.error ?? bookingDetailsResult.error ?? bookingSlotsResult.error ?? ticketsResult.error ?? inventoryResult.error ?? loansResult.error ?? procurementResult.error ?? auditResult.error ?? profilesResult.error
       if (failure) {
         setConnectionError(`Data Supabase tidak dapat dimuat: ${failure.message}`)
         setReady(true)
@@ -630,13 +841,17 @@ export default function HomePage() {
       }
       const rooms = (roomsResult.data ?? []).map((room) => ({
         id: room.id, code: room.code, name: room.name, location: room.location, capacity: room.capacity,
+        floorplanFloor: room.floorplan_floor ? Number(room.floorplan_floor) as 1 | 2 | 3 : null,
+        floorplanPosition: room.floorplan_position ? Number(room.floorplan_position) as 1 | 2 | 3 : null,
         status: room.status === 'tersedia' ? 'tersedia' as const : 'tentatif' as const,
         isArchived: room.is_archived ?? false,
         occupiedFrom: room.occupied_from, occupiedUntil: room.occupied_until, facilities: room.facilities ?? 'Belum dicantumkan.',
       }))
       const inventoryItems = (inventoryResult.data ?? []).map((item) => ({
         id: item.id, roomId: item.room_id, name: item.name, quantity: item.quantity,
-        activeDamagedQuantity: item.active_damaged_quantity, isActive: item.is_active,
+        currentQuantity: currentInventoryQuantity(item.quantity, item.active_damaged_quantity, item.active_loaned_quantity ?? 0),
+        activeDamagedQuantity: item.active_damaged_quantity, activeLoanedQuantity: item.active_loaned_quantity ?? 0,
+        minimumStock: item.minimum_stock ?? 0, isActive: item.is_active,
       }))
       const detailedBookings = (bookingDetailsResult.data ?? []).map((booking) => ({
         id: booking.id, roomId: booking.room_id, date: booking.booking_date,
@@ -649,21 +864,28 @@ export default function HomePage() {
         rejectionStage: booking.rejection_stage as BookingStatus | null,
         sarprasReport: booking.sarpras_report ?? null,
         sarprasReportPath: booking.sarpras_report_path ?? null,
+        revisionDeclinedAt: booking.revision_declined_at ?? null,
+        isArchived: booking.is_archived ?? false, archivedAt: booking.archived_at ?? null, archiveReason: booking.archive_reason ?? null,
       }))
       const detailedIds = new Set(detailedBookings.map((booking) => booking.id))
       const scheduleBookings = (bookingSlotsResult.data ?? []).filter((booking) => !detailedIds.has(booking.id)).map((booking) => ({
         id: booking.id, roomId: booking.room_id, date: booking.booking_date,
         start: String(booking.start_time).slice(0, 5), end: String(booking.end_time).slice(0, 5),
         requestedCapacity: booking.requested_capacity, purpose: '', letterId: null, letterName: null,
-        requester: 'Pengaju', requesterId: null, createdAt: '', status: booking.status as BookingStatus, rejectionNote: null,
+        requester: 'Pengaju', requesterId: null, createdAt: '', status: booking.status as BookingStatus, rejectionNote: null, revisionDeclinedAt: null,
+        isArchived: false, archivedAt: null, archiveReason: null,
       }))
       const bookings = [...detailedBookings, ...scheduleBookings].sort((a, b) => a.date.localeCompare(b.date) || a.start.localeCompare(b.start))
       const tickets = await Promise.all((ticketsResult.data ?? []).map(async (ticket) => {
-        const photoUrl = ticket.photo_url
-          ? (await supabase!.storage.from('damage-photos').createSignedUrl(ticket.photo_url, 3600)).data?.signedUrl ?? null
-          : null
+        const photoPaths: string[] = Array.isArray(ticket.photo_urls) && ticket.photo_urls.length > 0
+          ? ticket.photo_urls
+          : ticket.photo_url ? [ticket.photo_url] : []
+        const photos = (await Promise.all(photoPaths.map(async (path, index) => {
+          const { data: signedPhoto } = await supabase!.storage.from('damage-photos').createSignedUrl(path, 3600)
+          return signedPhoto?.signedUrl ? { path, url: signedPhoto.signedUrl, name: `Foto ${index + 1}` } : null
+        }))).filter((photo): photo is DamagePhoto => photo !== null)
         return {
-          id: ticket.id, number: ticket.ticket_number, title: ticket.title, category: ticket.category,
+          id: ticket.id, number: ticket.ticket_number, isArchived: ticket.is_archived ?? false, title: ticket.title, category: ticket.category,
           equipment: ticket.equipment, location: ticket.location, description: ticket.description,
           requesterId: ticket.reported_by ?? null,
           roomId: ticket.room_id ?? null,
@@ -672,11 +894,12 @@ export default function HomePage() {
           damagedQuantity: ticket.damaged_quantity ?? null,
           damageSeverity: ticket.damage_severity as DamageSeverity | null ?? null,
           requesterName: ticket.reported_by_name ?? 'Pengaju',
-          photoName: ticket.photo_url ? 'Foto terlampir' : null, photoData: photoUrl, photoPath: ticket.photo_url ?? null,
+          photos,
           createdAt: ticket.created_at, status: ticket.status as TicketStatus, rejectionNote: ticket.decision_note ?? null,
           rejectionStage: ticket.rejection_stage as TicketStatus | null,
           sarprasReport: ticket.sarpras_report ?? null,
           sarprasReportPath: ticket.sarpras_report_path ?? null,
+          revisionDeclinedAt: ticket.revision_declined_at ?? null,
         }
       }))
       const accounts = (profilesResult.data ?? []).map((account) => ({
@@ -686,8 +909,38 @@ export default function HomePage() {
         approvalStatus: account.approval_status as AccountApprovalStatus, isActive: account.is_active,
         createdAt: account.created_at,
       }))
+      const itemLoans = await Promise.all((loansResult.data ?? []).map(async (loan) => {
+        const returnPhotoPaths: string[] = Array.isArray(loan.return_photo_urls) ? loan.return_photo_urls : []
+        const returnPhotos = (await Promise.all(returnPhotoPaths.map(async (path, index) => {
+          const { data: signed } = await supabase!.storage.from('loan-return-photos').createSignedUrl(path, 3600)
+          return signed?.signedUrl ? { path, url: signed.signedUrl, name: `Bukti pengembalian ${index + 1}` } : null
+        }))).filter((photo): photo is DamagePhoto => photo !== null)
+        return {
+          id: loan.id, itemId: loan.item_id, sourceRoomId: loan.source_room_id, destinationRoomId: loan.destination_room_id,
+          requestedBy: loan.requested_by, requesterName: loan.requested_by === authUser!.id ? profileRow.full_name : 'Guru',
+          quantity: loan.quantity, reason: loan.reason, expectedReturnDate: loan.expected_return_date,
+          status: loan.status as LoanStatus, decisionNote: loan.decision_note,
+          sarprasReport: loan.sarpras_report ?? null, sarprasReportPath: loan.sarpras_report_path ?? null,
+          revisionDeclinedAt: loan.revision_declined_at ?? null, createdAt: loan.created_at,
+          returnedAt: loan.returned_at ?? null, rejectionStage: loan.rejection_stage as LoanStatus | null,
+          returnPhotoPaths, returnPhotos,
+          isArchived: loan.is_archived ?? false, archivedAt: loan.archived_at ?? null, archiveReason: loan.archive_reason ?? null,
+        }
+      }))
+      const procurementRequests = (procurementResult.data ?? []).map((request) => ({
+        id: request.id, itemId: request.item_id, requestedBy: request.requested_by,
+        requestedQuantity: request.requested_quantity, stockAtRequest: request.stock_at_request,
+        minimumStockAtRequest: request.minimum_stock_at_request, reason: request.reason,
+        status: request.status as ProcurementRequest['status'], decisionNote: request.decision_note,
+        receivedQuantity: request.received_quantity, revisionDeclinedAt: request.revision_declined_at ?? null,
+        createdAt: request.created_at, updatedAt: request.updated_at,
+        isArchived: request.is_archived ?? false, archivedAt: request.archived_at ?? null, archiveReason: request.archive_reason ?? null,
+      }))
       setData({ role, rooms, bookings, tickets, accounts })
       setInventoryItems(inventoryItems)
+      setItemLoans(itemLoans)
+      setProcurementRequests(procurementRequests)
+      setTicketAudit((auditResult.data ?? []) as TicketAuditEntry[])
       setBookingRoom((selected) => rooms.some((room) => room.id === selected && !room.isArchived) ? selected : rooms.find((room) => !room.isArchived)?.id ?? '')
       setReady(true)
     }
@@ -698,6 +951,83 @@ export default function HomePage() {
     })
     return () => { active = false }
   }, [authUser, authLoading])
+
+  useEffect(() => {
+    if (view !== 'revision-archives' || profile?.role !== 'admin' || !supabase) return
+    let active = true
+    setRevisionArchivesLoading(true)
+    setRevisionArchivesError('')
+    const loadRevisionArchives = async () => {
+      try {
+        const { data: rows, error } = await supabase!.from('submission_revision_archives').select('*').order('archived_at', { ascending: false })
+        if (!active) return
+        if (error) {
+          setRevisionArchivesError(`Arsip revisi gagal dimuat: ${error.message}. Pastikan migration 0019 sudah dijalankan.`)
+        } else {
+          setRevisionArchives((rows ?? []) as SubmissionRevisionArchive[])
+        }
+      } catch (error: unknown) {
+        if (!active) return
+        setRevisionArchivesError(`Arsip revisi gagal dimuat: ${error instanceof Error ? error.message : 'Terjadi kesalahan koneksi.'}`)
+      } finally {
+        if (active) setRevisionArchivesLoading(false)
+      }
+    }
+    void loadRevisionArchives()
+    return () => { active = false }
+  }, [view, profile?.role])
+
+  useEffect(() => {
+    if (!supabase || !ready || !profile || !['sarpras', 'kepsek', 'admin'].includes(profile.role)) return
+    let active = true
+    const refreshProcurementNotices = async () => {
+      const { data: rows, error } = await supabase!.from('inventory_procurement_requests').select('*').order('created_at', { ascending: false })
+      if (!active || error || !rows) return
+      setProcurementRequests(rows.map((request) => ({
+        id: request.id, itemId: request.item_id, requestedBy: request.requested_by,
+        requestedQuantity: request.requested_quantity, stockAtRequest: request.stock_at_request,
+        minimumStockAtRequest: request.minimum_stock_at_request, reason: request.reason,
+        status: request.status as ProcurementRequest['status'], decisionNote: request.decision_note,
+        receivedQuantity: request.received_quantity, revisionDeclinedAt: request.revision_declined_at ?? null,
+        createdAt: request.created_at, updatedAt: request.updated_at,
+        isArchived: request.is_archived ?? false, archivedAt: request.archived_at ?? null, archiveReason: request.archive_reason ?? null,
+      })))
+    }
+    void refreshProcurementNotices()
+    const interval = window.setInterval(refreshProcurementNotices, 30000)
+    return () => { active = false; window.clearInterval(interval) }
+  }, [profile?.role, ready])
+
+  useEffect(() => {
+    if (!supabase || !ready || !profile || !['sarpras', 'kepsek', 'admin'].includes(profile.role)) return
+    let active = true
+    const refreshLoanQueue = async () => {
+      const { data: rows, error } = await supabase!.from('room_item_loans').select('*').order('created_at', { ascending: false })
+      if (!active || error || !rows) return
+      const refreshedLoans = await Promise.all(rows.map(async (loan) => {
+        const returnPhotoPaths: string[] = Array.isArray(loan.return_photo_urls) ? loan.return_photo_urls : []
+        const returnPhotos = (await Promise.all(returnPhotoPaths.map(async (path, index) => {
+          const { data: signed } = await supabase!.storage.from('loan-return-photos').createSignedUrl(path, 3600)
+          return signed?.signedUrl ? { path, url: signed.signedUrl, name: `Bukti pengembalian ${index + 1}` } : null
+        }))).filter((photo): photo is DamagePhoto => photo !== null)
+        return {
+          id: loan.id, itemId: loan.item_id, sourceRoomId: loan.source_room_id, destinationRoomId: loan.destination_room_id,
+          requestedBy: loan.requested_by, requesterName: loan.requested_by === authUser?.id ? profile.fullName : 'Guru',
+          quantity: loan.quantity, reason: loan.reason, expectedReturnDate: loan.expected_return_date,
+          status: loan.status as LoanStatus, decisionNote: loan.decision_note,
+          sarprasReport: loan.sarpras_report ?? null, sarprasReportPath: loan.sarpras_report_path ?? null,
+          revisionDeclinedAt: loan.revision_declined_at ?? null, createdAt: loan.created_at,
+          returnedAt: loan.returned_at ?? null, rejectionStage: loan.rejection_stage as LoanStatus | null,
+          returnPhotoPaths, returnPhotos,
+          isArchived: loan.is_archived ?? false, archivedAt: loan.archived_at ?? null, archiveReason: loan.archive_reason ?? null,
+        }
+      }))
+      if (active) setItemLoans(refreshedLoans)
+    }
+    void refreshLoanQueue()
+    const interval = window.setInterval(refreshLoanQueue, 30000)
+    return () => { active = false; window.clearInterval(interval) }
+  }, [authUser?.id, profile, ready])
 
   useEffect(() => {
     if (!notice) return
@@ -737,14 +1067,46 @@ export default function HomePage() {
   }, [openDocument])
 
   useEffect(() => {
+    setPhotoPan({ x: 0, y: 0 })
+    setPhotoDragging(false)
+    photoDragOrigin.current = null
+  }, [openPhoto?.name, openPhoto?.index])
+
+  useEffect(() => {
+    if (photoZoom === 1) {
+      setPhotoPan({ x: 0, y: 0 })
+      setPhotoDragging(false)
+      photoDragOrigin.current = null
+    }
+  }, [photoZoom])
+
+  useEffect(() => {
     if (!openPhoto) return
     const closeButton = document.querySelector<HTMLElement>('.photo-dialog-close')
+    const photoCount = openPhoto.photos.length
     closeButton?.focus()
     function closeOnEscape(event: KeyboardEvent) {
       if (event.key === 'Escape') setOpenPhoto(null)
+      if (event.key === 'ArrowLeft' && photoCount > 1) {
+        setOpenPhoto((current) => current ? { ...current, index: (current.index - 1 + current.photos.length) % current.photos.length } : current)
+        setPhotoZoom(1)
+      }
+      if (event.key === 'ArrowRight' && photoCount > 1) {
+        setOpenPhoto((current) => current ? { ...current, index: (current.index + 1) % current.photos.length } : current)
+        setPhotoZoom(1)
+      }
       if (event.key === 'Tab') {
-        event.preventDefault()
-        closeButton?.focus()
+        const dialog = document.querySelector('.photo-dialog')
+        const focusable = Array.from(dialog?.querySelectorAll<HTMLElement>('button:not(:disabled)') ?? [])
+        const first = focusable[0]
+        const last = focusable[focusable.length - 1]
+        if (event.shiftKey && document.activeElement === first) {
+          event.preventDefault()
+          last?.focus()
+        } else if (!event.shiftKey && document.activeElement === last) {
+          event.preventDefault()
+          first?.focus()
+        }
       }
     }
     window.addEventListener('keydown', closeOnEscape)
@@ -753,7 +1115,7 @@ export default function HomePage() {
       previousFocus.current?.focus()
       previousFocus.current = null
     }
-  }, [openPhoto])
+  }, [openPhoto?.name, openPhoto?.photos.length])
 
   useEffect(() => {
     if (!recommendationDraft) return
@@ -791,7 +1153,7 @@ export default function HomePage() {
   }, [openDocument])
 
   const role = data.role
-  const noticeIsError = /gagal|tidak dapat|belum dapat|tidak bisa|sudah dipakai|tidak ditemukan|akses ditolak|hanya admin|harus|wajib|lengkapi|pilih |isi |masukkan|lampirkan|melebihi|bertabrakan|tidak valid|bukan .*valid|maksimal|tidak tersedia|belum berhasil|tidak terhapus/i.test(notice)
+  const noticeIsError = /gagal|tidak dapat|belum dapat|tidak bisa|sudah dipakai|terpakai|terisi|berbenturan|tidak disimpan|tidak ditemukan|akses ditolak|hanya admin|harus|wajib|lengkapi|\bpilih\b|\bisi\b|masukkan|lampirkan|melebihi|bertabrakan|tidak valid|bukan .*valid|maksimal|tidak tersedia|belum berhasil|tidak terhapus/i.test(notice)
   const reviewLabel = role === 'sarpras'
     ? 'Tinjauan Wakasek Sarpras'
     : role === 'kepsek' ? 'Persetujuan Kepala Sekolah' : 'Perlu ditinjau'
@@ -806,14 +1168,35 @@ export default function HomePage() {
 
   const pendingTickets = data.tickets.filter((ticket) => !['selesai', 'ditolak'].includes(ticket.status))
   const pendingBookings = data.bookings.filter((booking) => ['diajukan_sarpras', 'menunggu_kepsek'].includes(booking.status))
-  const reviewCount = role === 'sarpras'
+  const sarprasActionLoanStatuses: LoanStatus[] = ['diajukan', 'verifikasi_sarpras', 'disetujui', 'menunggu_verifikasi_kembali']
+  const pendingLoanCount = role === 'sarpras'
+    ? itemLoans.filter((loan) => sarprasActionLoanStatuses.includes(loan.status)).length
+    : role === 'kepsek'
+      ? itemLoans.filter((loan) => loan.status === 'menunggu_kepsek').length
+      : role === 'guru' ? itemLoans.filter((loan) => loan.requestedBy === authUser?.id && (
+        loan.status === 'dipinjam'
+        || (loan.status === 'ditolak' && !loan.revisionDeclinedAt && withinRevisionWindow(loan.createdAt, loan.revisionDeclinedAt))
+      )).length : 0
+  const ticketActionCount = role === 'sarpras'
     ? data.tickets.filter((ticket) => ['diajukan', 'verifikasi_sarpras', 'verifikasi_lapangan', 'proses_perbaikan'].includes(ticket.status)).length
-      + data.bookings.filter((booking) => booking.status === 'diajukan_sarpras').length
-    : data.tickets.filter((ticket) => ticket.status === 'menunggu_kepsek').length
-      + data.bookings.filter((booking) => booking.status === 'menunggu_kepsek').length
+    : role === 'kepsek'
+      ? data.tickets.filter((ticket) => ticket.status === 'menunggu_kepsek').length
+      : role === 'guru' ? data.tickets.filter((ticket) => ticket.requesterId === authUser?.id && ticket.status === 'ditolak'
+        && !ticket.isArchived && !ticket.revisionDeclinedAt && withinRevisionWindow(ticket.createdAt, ticket.revisionDeclinedAt)).length : 0
+  const bookingActionCount = role === 'sarpras'
+    ? data.bookings.filter((booking) => booking.status === 'diajukan_sarpras').length
+    : role === 'kepsek'
+      ? data.bookings.filter((booking) => booking.status === 'menunggu_kepsek').length
+      : role === 'guru' ? data.bookings.filter((booking) => booking.requesterId === authUser?.id && (
+        ['diajukan_sarpras', 'menunggu_kepsek'].includes(booking.status)
+        || (booking.status === 'ditolak' && !booking.revisionDeclinedAt && withinRevisionWindow(booking.createdAt, booking.revisionDeclinedAt))
+      )).length : 0
+  const reviewCount = role === 'sarpras'
+    ? ticketActionCount + bookingActionCount + procurementRequests.filter((request) => request.status === 'disetujui' && request.receivedQuantity === null).length
+    : role === 'kepsek' ? ticketActionCount + bookingActionCount + procurementRequests.filter((request) => request.status === 'menunggu_kepsek').length : 0
 
   const slotRows = useMemo(() => {
-    const rows: { start: string; end: string; blocked: boolean; manualOccupancy: boolean }[] = []
+    const rows: { start: string; end: string; blocked: boolean; manualOccupancy: boolean; approvedBooking: boolean }[] = []
     const activeBookings = data.bookings.filter((booking) =>
       booking.roomId === bookingRoom && booking.date === bookingDate && ACTIVE_BOOKING_STATUSES.has(booking.status),
     )
@@ -824,7 +1207,8 @@ export default function HomePage() {
       const selectedRoom = data.rooms.find((room) => room.id === bookingRoom)
       const manualOccupancy = selectedRoom ? roomOccupancyOverlaps(selectedRoom, bookingDate, start, end) : false
       const booked = activeBookings.some((booking) => overlaps(start, end, booking.start, booking.end))
-      rows.push({ start, end, blocked: manualOccupancy || booked, manualOccupancy })
+      const approvedBooking = activeBookings.some((booking) => booking.status === 'disetujui' && overlaps(start, end, booking.start, booking.end))
+      rows.push({ start, end, blocked: manualOccupancy || booked, manualOccupancy, approvedBooking })
     }
     return rows
   }, [data.bookings, data.rooms, bookingDate, bookingRoom])
@@ -913,7 +1297,7 @@ export default function HomePage() {
       announce('Akun Admin tidak dapat dihapus dari menu ini.')
       return
     }
-    if (!window.confirm(`Tolak pendaftaran ${account.fullName}? Akun dan profilnya akan dihapus permanen.`)) return
+    if (!await dialogs.confirm(`Tolak pendaftaran ${account.fullName}? Akun dan profilnya akan dihapus permanen.`)) return
 
     const error = await requestAccountDeletion(accountId)
     if (error) {
@@ -932,7 +1316,7 @@ export default function HomePage() {
       announce('Akun Admin tidak dapat dihapus dari menu ini.')
       return
     }
-    if (!window.confirm(`Hapus akun ${account.fullName} (${account.email}) secara permanen? Akun dengan riwayat booking atau laporan tidak dapat dihapus.`)) return
+    if (!await dialogs.confirm(`Hapus akun ${account.fullName} (${account.email}) secara permanen? Akun dengan riwayat booking atau laporan tidak dapat dihapus.`)) return
 
     const error = await requestAccountDeletion(accountId)
     if (error) {
@@ -956,7 +1340,9 @@ export default function HomePage() {
     }
     setInventoryItems((previous) => [...previous, {
       id: saved.id, roomId: saved.room_id, name: saved.name, quantity: saved.quantity,
-      activeDamagedQuantity: saved.active_damaged_quantity, isActive: saved.is_active,
+      currentQuantity: currentInventoryQuantity(saved.quantity, saved.active_damaged_quantity, saved.active_loaned_quantity ?? 0),
+      activeDamagedQuantity: saved.active_damaged_quantity, activeLoanedQuantity: saved.active_loaned_quantity ?? 0,
+      minimumStock: saved.minimum_stock ?? 0, isActive: saved.is_active,
     }].sort((a, b) => a.name.localeCompare(b.name)))
     announce('Barang ditambahkan ke dataset Supabase.')
     return true
@@ -965,8 +1351,8 @@ export default function HomePage() {
   async function updateInventoryQuantity(itemId: string, quantity: number) {
     if (!supabase || !profile || !['admin', 'sarpras'].includes(profile.role)) return false
     const current = inventoryItems.find((item) => item.id === itemId)
-    if (!current || !Number.isInteger(quantity) || quantity < current.activeDamagedQuantity) {
-      announce('Jumlah total tidak boleh kurang dari jumlah rusak yang masih aktif.')
+    if (!current || !Number.isInteger(quantity) || quantity < current.activeDamagedQuantity + current.activeLoanedQuantity) {
+      announce('Jumlah total tidak boleh kurang dari jumlah rusak dan dipinjam yang masih aktif.')
       return false
     }
     const { data: updated, error } = await supabase.from('room_inventory_items')
@@ -979,7 +1365,10 @@ export default function HomePage() {
       return false
     }
     setInventoryItems((previous) => previous.map((item) => item.id === itemId ? {
-      ...item, quantity: updated.quantity, activeDamagedQuantity: updated.active_damaged_quantity,
+      ...item, quantity: updated.quantity,
+      currentQuantity: currentInventoryQuantity(updated.quantity, updated.active_damaged_quantity, updated.active_loaned_quantity ?? 0),
+      activeDamagedQuantity: updated.active_damaged_quantity,
+      activeLoanedQuantity: updated.active_loaned_quantity ?? item.activeLoanedQuantity,
     } : item))
     announce('Jumlah barang berhasil diperbarui.')
     return true
@@ -1001,8 +1390,323 @@ export default function HomePage() {
     return true
   }
 
+  async function setTicketArchived(ticketId: string, archive: boolean) {
+    if (!supabase || !profile || !['admin', 'sarpras'].includes(profile.role)) return
+    const reason = archive ? (await dialogs.prompt({ title: 'Arsipkan laporan', message: 'Tuliskan alasan pengarsipan laporan.', inputLabel: 'Alasan, minimal 5 karakter', minLength: 5, minLengthMessage: 'Pengarsipan belum dapat dilanjutkan. Alasan harus berisi minimal 5 karakter.' }))?.trim() : null
+    if (archive && (!reason || reason.length < 5)) return
+    const { data: updated, error } = await supabase.rpc('archive_damage_ticket', {
+      p_ticket_id: ticketId, p_archive: archive, p_reason: reason ?? null,
+    })
+    if (error || !updated) { announce(error ? formatActionError(error, 'Status arsip gagal diperbarui.') : 'Laporan tidak ditemukan.'); return }
+    setData((previous) => ({ ...previous, tickets: previous.tickets.map((ticket) => ticket.id === ticketId ? { ...ticket, isArchived: archive } : ticket) }))
+    const { data: audit } = await supabase.from('damage_ticket_audit').select('id,ticket_id,ticket_number,action,actor_role,reason,occurred_at').eq('ticket_id', ticketId).order('occurred_at', { ascending: false })
+    if (audit) setTicketAudit((previous) => [...(audit as TicketAuditEntry[]), ...previous.filter((entry) => entry.ticket_id !== ticketId)])
+    announce(archive ? 'Laporan diarsipkan. Riwayat dan bukti tetap tersimpan.' : 'Laporan dipulihkan dari arsip.')
+  }
+
+  async function archiveWorkflowHistory(kind: Exclude<ManagedHistoryKind, 'revision_archive'>, recordId: string, archive: boolean) {
+    if (!supabase || !profile || !['sarpras', 'admin'].includes(profile.role)) return
+    const reason = (await dialogs.prompt({
+      title: archive ? 'Arsipkan riwayat' : 'Pulihkan riwayat',
+      message: archive ? 'Tuliskan alasan pengarsipan.' : 'Tuliskan alasan pemulihan dari arsip.',
+      inputLabel: 'Alasan, minimal 5 karakter', minLength: 5,
+      minLengthMessage: 'Alasan harus berisi minimal 5 karakter.',
+    }))?.trim()
+    if (!reason || reason.length < 5) return
+    const { data: updated, error } = await supabase.rpc('archive_workflow_history', {
+      p_entity_kind: kind, p_record_id: recordId, p_archive: archive, p_reason: reason,
+    })
+    if (error || !updated) {
+      announce(error ? formatActionError(error, 'Status arsip gagal diperbarui.') : 'Riwayat tidak ditemukan.')
+      return
+    }
+    const metadata = { isArchived: archive, archivedAt: archive ? new Date().toISOString() : null, archiveReason: archive ? reason : null }
+    if (kind === 'booking') setData((previous) => ({ ...previous, bookings: previous.bookings.map((row) => row.id === recordId ? { ...row, ...metadata } : row) }))
+    if (kind === 'loan') setItemLoans((previous) => previous.map((row) => row.id === recordId ? { ...row, ...metadata } : row))
+    if (kind === 'procurement') setProcurementRequests((previous) => previous.map((row) => row.id === recordId ? { ...row, ...metadata } : row))
+    announce(archive ? 'Riwayat diarsipkan.' : 'Riwayat dipulihkan dari arsip.')
+  }
+
+  async function deleteArchivedHistory(kind: ManagedHistoryKind, recordIds: string[]) {
+    if (!supabase || profile?.role !== 'admin' || recordIds.length === 0) return false
+    const reason = (await dialogs.prompt({
+      title: 'Hapus riwayat permanen',
+      message: 'Penghapusan permanen akan dicatat di log audit. Tuliskan alasan yang dapat ditinjau kembali.',
+      inputLabel: 'Alasan, minimal 5 karakter', minLength: 5,
+      minLengthMessage: 'Penghapusan belum dapat dilanjutkan. Alasan harus berisi minimal 5 karakter.',
+    }))?.trim()
+    if (!reason || reason.length < 5) return false
+    const confirmation = await dialogs.prompt({
+      title: 'Konfirmasi penghapusan permanen',
+      message: `Data terpilih: ${recordIds.length}. Ketik DELETE persis untuk melanjutkan.`,
+      inputLabel: 'Ketik DELETE', minLength: 6,
+      minLengthMessage: 'Ketik DELETE persis untuk mengonfirmasi.',
+    })
+    if (confirmation !== 'DELETE') {
+      announce('Penghapusan dibatalkan. Konfirmasi harus persis DELETE.')
+      return false
+    }
+    const { data: deletedRows, error } = await supabase.rpc('admin_delete_archived_history', {
+      p_entity_kind: kind, p_record_ids: recordIds, p_reason: reason, p_confirmation: confirmation,
+    })
+    if (error || !deletedRows) {
+      announce(error ? formatActionError(error, 'Riwayat gagal dihapus.') : 'Supabase tidak mengonfirmasi penghapusan.')
+      return false
+    }
+    if (kind === 'booking') setData((previous) => ({ ...previous, bookings: previous.bookings.filter((row) => !recordIds.includes(row.id)) }))
+    if (kind === 'loan') setItemLoans((previous) => previous.filter((row) => !recordIds.includes(row.id)))
+    if (kind === 'procurement') setProcurementRequests((previous) => previous.filter((row) => !recordIds.includes(row.id)))
+    if (kind === 'revision_archive') {
+      setRevisionArchives((previous) => previous.filter((row) => !recordIds.includes(String(row.id))))
+    }
+    const cleanupErrors: string[] = []
+    for (const row of deletedRows as { cleanup_files?: ({ bucket: string; path: string } | null)[] | null }[]) {
+      const files = (row.cleanup_files ?? []).filter((file): file is { bucket: string; path: string } =>
+        file !== null && typeof file.bucket === 'string' && typeof file.path === 'string' && file.bucket.length > 0 && file.path.length > 0,
+      )
+      for (const bucket of [...new Set(files.map((file) => file.bucket))]) {
+        const paths = files.filter((file) => file.bucket === bucket).map((file) => file.path)
+        if (!paths.length) continue
+        try {
+          const { error: cleanupError } = await supabase.storage.from(bucket).remove(paths)
+          if (cleanupError) cleanupErrors.push(`${bucket}: ${cleanupError.message}`)
+        } catch (cleanupError) {
+          cleanupErrors.push(`${bucket}: ${cleanupError instanceof Error ? cleanupError.message : 'Gagal menghapus file Storage.'}`)
+        }
+      }
+    }
+    if (kind === 'revision_archive') {
+      const { data: rows, error: loadError } = await supabase.from('submission_revision_archives').select('*').order('archived_at', { ascending: false })
+      if (!loadError && rows) setRevisionArchives(rows as SubmissionRevisionArchive[])
+    }
+    announce(cleanupErrors.length
+      ? `${deletedRows.length} data dihapus dan dicatat. Sebagian file Storage gagal dibersihkan: ${cleanupErrors.join('; ')}`
+      : `${deletedRows.length} data dihapus permanen dan dicatat di log audit.`)
+    return true
+  }
+
+  async function setMinimumStock(itemId: string, minimumStock: number) {
+    if (!supabase || !profile || !['sarpras', 'admin'].includes(profile.role)) return false
+    const { error } = await supabase.from('room_inventory_items').update({ minimum_stock: minimumStock, updated_at: new Date().toISOString() }).eq('id', itemId)
+    if (error) { announce(formatActionError(error, 'Batas minimum stok gagal disimpan.')); return false }
+    setInventoryItems((previous) => previous.map((item) => item.id === itemId ? { ...item, minimumStock } : item))
+    announce('Batas minimum stok disimpan.')
+    return true
+  }
+
+  async function submitProcurement(item: InventoryItem, requestedQuantity: number, reason: string) {
+    if (!supabase || !profile) return false
+    const { data: saved, error } = await supabase.from('inventory_procurement_requests').insert({
+      item_id: item.id, requested_by: profile.id, requested_quantity: requestedQuantity,
+      stock_at_request: item.currentQuantity, minimum_stock_at_request: item.minimumStock, reason,
+    }).select('*').single()
+    if (error || !saved) { announce(formatActionError(error ?? {}, 'Rekomendasi pengadaan gagal dikirim.')); return false }
+    setProcurementRequests((previous) => [{ id: saved.id, itemId: saved.item_id, requestedBy: saved.requested_by,
+      requestedQuantity: saved.requested_quantity, stockAtRequest: saved.stock_at_request,
+      minimumStockAtRequest: saved.minimum_stock_at_request, reason: saved.reason,
+      status: saved.status, decisionNote: saved.decision_note, receivedQuantity: saved.received_quantity,
+      revisionDeclinedAt: saved.revision_declined_at ?? null, createdAt: saved.created_at, updatedAt: saved.updated_at }, ...previous])
+    announce('Rekomendasi pengadaan dikirim kepada Kepala Sekolah.')
+    return true
+  }
+
+  async function reviewProcurement(id: string, approve: boolean) {
+    if (!supabase) return
+    const note = approve ? null : (await dialogs.prompt({ title: 'Tolak rekomendasi pengadaan', message: 'Tuliskan alasan penolakan.', inputLabel: 'Alasan, minimal 5 karakter', minLength: 5, minLengthMessage: 'Penolakan belum dapat dilanjutkan. Alasan harus berisi minimal 5 karakter.' }))?.trim()
+    if (!approve && (!note || note.length < 5)) return
+    const { data: updated, error } = await supabase.rpc('review_inventory_procurement', { p_request_id: id, p_approve: approve, p_note: note ?? null })
+    if (error || !updated) { announce(formatActionError(error ?? {}, 'Keputusan pengadaan gagal disimpan.')); return }
+    setProcurementRequests((previous) => previous.map((request) => request.id === id ? { ...request, status: updated.status, decisionNote: updated.decision_note, updatedAt: updated.updated_at } : request))
+    announce(approve ? 'Rekomendasi disetujui.' : 'Rekomendasi ditolak.')
+  }
+
+  async function completeProcurement(id: string, quantity: number) {
+    if (!supabase) return
+    const { data: updated, error } = await supabase.rpc('complete_inventory_procurement', { p_request_id: id, p_received_quantity: quantity })
+    if (error || !updated) { announce(formatActionError(error ?? {}, 'Penerimaan barang gagal dicatat.')); return }
+    setProcurementRequests((previous) => previous.map((request) => request.id === id ? { ...request, status: updated.status, receivedQuantity: updated.received_quantity } : request))
+    const { data: rows } = await supabase.from('room_inventory_items').select('*').eq('is_active', true).order('name')
+    if (rows) setInventoryItems(rows.map((item) => ({ id: item.id, roomId: item.room_id, name: item.name, quantity: item.quantity,
+      currentQuantity: currentInventoryQuantity(item.quantity, item.active_damaged_quantity, item.active_loaned_quantity ?? 0),
+      activeDamagedQuantity: item.active_damaged_quantity, activeLoanedQuantity: item.active_loaned_quantity ?? 0,
+      minimumStock: item.minimum_stock ?? 0, isActive: item.is_active })))
+    announce('Barang diterima dan stok diperbarui.')
+  }
+
+  async function handleSubmissionRevision(target: RevisionTarget, action: 'decline' | 'revise', values: RevisionValues = {}, files: RevisionFiles = { bookingLetter: null, photos: [] }) {
+    if (!supabase || !authUser || !profile) return false
+    if (action === 'decline' && !await dialogs.confirm('Pilih Tidak revisi? Pilihan ini menutup kesempatan revisi untuk pengajuan ini.')) return false
+    const uploadedPaths: string[] = []
+    const payload: Record<string, unknown> = { ...values }
+
+    if (action === 'revise' && target.kind === 'booking' && files.bookingLetter) {
+      const file = files.bookingLetter
+      if ((file.type !== 'application/pdf' && !file.name.toLowerCase().endsWith('.pdf')) || file.size > 8 * 1024 * 1024) {
+        announce('Surat booking revisi harus berupa PDF maksimal 8 MB.')
+        return false
+      }
+      const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_')
+      const path = `${authUser.id}/${target.record.id}__revisi-${newId()}-${safeName}`
+      const result = await supabase.storage.from('booking-letters').upload(path, file, { contentType: 'application/pdf', upsert: false })
+      if (result.error) { announce(formatActionError(result.error, 'Surat booking revisi gagal diunggah.')); return false }
+      uploadedPaths.push(path)
+      payload.letter_path = path
+    }
+
+    if (action === 'revise' && target.kind === 'ticket' && files.photos.length > 0) {
+      const allowedTypes = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif'])
+      if (files.photos.some((file) => !allowedTypes.has(file.type) || file.size > 3 * 1024 * 1024)) {
+        announce('Foto revisi harus JPG, PNG, WebP, atau GIF dan maksimal 3 MB per foto.')
+        return false
+      }
+      const nextPaths: string[] = []
+      for (const [index, file] of files.photos.entries()) {
+        const extension = file.name.split('.').pop()?.toLowerCase().replace(/[^a-z0-9]/g, '') || 'jpg'
+        const path = `${authUser.id}/${target.record.id}-revisi-${newId()}-${index + 1}.${extension}`
+        const result = await supabase.storage.from('damage-photos').upload(path, file, { upsert: false })
+        if (result.error) {
+          if (uploadedPaths.length > 0) await supabase.storage.from('damage-photos').remove(uploadedPaths)
+          announce(formatActionError(result.error, `Foto ${file.name} gagal diunggah.`))
+          return false
+        }
+        uploadedPaths.push(path)
+        nextPaths.push(path)
+      }
+      payload.photo_urls = nextPaths
+    }
+
+    const { data, error } = await supabase.rpc('update_submission_revision', {
+      p_kind: target.kind, p_id: target.record.id, p_action: action, p_values: payload,
+    })
+    if (error || !data?.row) {
+      if (uploadedPaths.length > 0) {
+        const bucket = target.kind === 'ticket' ? 'damage-photos' : 'booking-letters'
+        await supabase.storage.from(bucket).remove(uploadedPaths)
+      }
+      announce(error ? formatActionError(error, 'Perubahan revisi gagal disimpan. Muat ulang riwayat lalu coba lagi.') : 'Pengajuan tidak ditemukan atau sudah tidak dapat direvisi.')
+      return false
+    }
+
+    const row = data.row as Record<string, any>
+    if (target.kind === 'ticket') {
+      const photoPaths: string[] = Array.isArray(row.photo_urls) && row.photo_urls.length > 0 ? row.photo_urls : row.photo_url ? [row.photo_url] : []
+      const photos = (await Promise.all(photoPaths.map(async (path, index) => {
+        const { data: signed } = await supabase!.storage.from('damage-photos').createSignedUrl(path, 3600)
+        return signed?.signedUrl ? { path, url: signed.signedUrl, name: `Foto ${index + 1}` } : null
+      }))).filter((entry): entry is DamagePhoto => entry !== null)
+      setData((previous) => ({ ...previous, tickets: previous.tickets.map((ticket) => ticket.id === row.id ? {
+        ...ticket, title: row.title, category: row.category, description: row.description,
+        damagedQuantity: row.damaged_quantity, damageSeverity: row.damage_severity as DamageSeverity | null,
+        photos, status: row.status as TicketStatus, rejectionNote: row.decision_note ?? null,
+        rejectionStage: row.rejection_stage as TicketStatus | null, isArchived: row.is_archived ?? false,
+        revisionDeclinedAt: row.revision_declined_at ?? null,
+      } : ticket) }))
+    } else if (target.kind === 'booking') {
+      setData((previous) => ({ ...previous, bookings: previous.bookings.map((booking) => booking.id === row.id ? {
+        ...booking, date: row.booking_date, start: String(row.start_time).slice(0, 5), end: String(row.end_time).slice(0, 5),
+        requestedCapacity: row.requested_capacity, purpose: row.purpose, letterId: row.letter_path,
+        letterName: files.bookingLetter?.name ?? booking.letterName, status: row.status as BookingStatus,
+        rejectionNote: row.sarpras_note ?? row.decision_note ?? null,
+        rejectionStage: row.rejection_stage as BookingStatus | null, revisionDeclinedAt: row.revision_declined_at ?? null,
+      } : booking) }))
+    } else if (target.kind === 'loan') {
+      setItemLoans((previous) => previous.map((loan) => loan.id === row.id ? {
+        ...loan, itemId: row.item_id, sourceRoomId: row.source_room_id, destinationRoomId: row.destination_room_id,
+        quantity: row.quantity, reason: row.reason, expectedReturnDate: row.expected_return_date,
+        status: row.status as LoanStatus, decisionNote: row.decision_note ?? null,
+        revisionDeclinedAt: row.revision_declined_at ?? null,
+      } : loan))
+    } else {
+      setProcurementRequests((previous) => previous.map((request) => request.id === row.id ? {
+        ...request, itemId: row.item_id, requestedQuantity: row.requested_quantity,
+        stockAtRequest: row.stock_at_request, minimumStockAtRequest: row.minimum_stock_at_request,
+        reason: row.reason, status: row.status as ProcurementRequest['status'], decisionNote: row.decision_note ?? null,
+        revisionDeclinedAt: row.revision_declined_at ?? null, updatedAt: row.updated_at,
+      } : request))
+    }
+
+    announce(action === 'decline' ? 'Pilihan Tidak revisi berhasil disimpan. Revisi pengajuan ditutup.' : 'Revisi berhasil disimpan. Versi sebelumnya tersimpan di arsip Admin.')
+    return true
+  }
+
+  async function createLoan(values: { itemId: string; sourceRoomId: string; destinationRoomId: string; quantity: number; reason: string; expectedReturnDate: string }) {
+    if (!supabase || !profile) return false
+    const { data: saved, error } = await supabase.from('room_item_loans').insert({ ...{
+      item_id: values.itemId, source_room_id: values.sourceRoomId, destination_room_id: values.destinationRoomId,
+      quantity: values.quantity, reason: values.reason, expected_return_date: values.expectedReturnDate,
+      requested_by: profile.id,
+    } }).select('*').single()
+    if (error || !saved) { announce(formatActionError(error ?? {}, 'Pengajuan peminjaman gagal dikirim.')); return false }
+    setItemLoans((previous) => [{ id: saved.id, itemId: saved.item_id, sourceRoomId: saved.source_room_id,
+      destinationRoomId: saved.destination_room_id, requestedBy: saved.requested_by, requesterName: profile.fullName,
+      quantity: saved.quantity, reason: saved.reason, expectedReturnDate: saved.expected_return_date,
+      status: saved.status, decisionNote: saved.decision_note,
+      sarprasReport: saved.sarpras_report ?? null, sarprasReportPath: saved.sarpras_report_path ?? null,
+      revisionDeclinedAt: saved.revision_declined_at ?? null, createdAt: saved.created_at,
+      returnedAt: saved.returned_at ?? null }, ...previous])
+    announce('Pengajuan peminjaman dikirim ke Wakasek Sarpras.')
+    return true
+  }
+
+  async function transitionLoan(id: string, status: LoanStatus, returnPhotos: File[] = []): Promise<boolean> {
+    if (!supabase) return false
+    const client = supabase
+    const note = status === 'ditolak' ? (await dialogs.prompt({ title: 'Tolak peminjaman', message: 'Tuliskan alasan penolakan.', inputLabel: 'Alasan, minimal 5 karakter', minLength: 5, minLengthMessage: 'Penolakan belum dapat dilanjutkan. Alasan harus berisi minimal 5 karakter.' }))?.trim() : null
+    if (status === 'ditolak' && (!note || note.length < 5)) return false
+    const loan = itemLoans.find((entry) => entry.id === id)
+    const uploadedPaths: string[] = []
+    if (status === 'menunggu_verifikasi_kembali') {
+      if (!loan || returnPhotos.length === 0) { announce('Lampirkan minimal satu foto bukti sebelum mengajukan pengembalian.'); return false }
+      for (const [index, file] of returnPhotos.entries()) {
+        if (!file.type.startsWith('image/') || file.size > 3 * 1024 * 1024) {
+          if (uploadedPaths.length > 0) await client.storage.from('loan-return-photos').remove(uploadedPaths)
+          announce('Setiap bukti harus berupa foto dengan ukuran maksimal 3 MB.'); return false
+        }
+        const extension = file.name.split('.').pop()?.toLowerCase().replace(/[^a-z0-9]/g, '') || 'jpg'
+        const path = `${authUser?.id}/${id}/${newId()}-${index + 1}.${extension}`
+        const upload = await client.storage.from('loan-return-photos').upload(path, file, { contentType: file.type, upsert: false })
+        if (upload.error) {
+          if (uploadedPaths.length > 0) await client.storage.from('loan-return-photos').remove(uploadedPaths)
+          announce(formatActionError(upload.error, `Foto ${file.name} gagal diunggah.`)); return false
+        }
+        uploadedPaths.push(path)
+      }
+    }
+    const { data: updated, error } = await client.rpc('transition_room_item_loan', {
+      p_loan_id: id, p_next_status: status, p_note: note ?? null, p_return_photo_urls: uploadedPaths,
+    })
+    if (error || !updated) {
+      if (uploadedPaths.length > 0) await client.storage.from('loan-return-photos').remove(uploadedPaths)
+      announce(formatActionError(error ?? {}, 'Tahap peminjaman gagal diperbarui.')); return false
+    }
+    const signedPhotos = await Promise.all(uploadedPaths.map(async (path, index) => {
+      const { data: signed } = await client.storage.from('loan-return-photos').createSignedUrl(path, 3600)
+      return signed?.signedUrl ? { path, url: signed.signedUrl, name: `Bukti pengembalian ${index + 1}` } : null
+    }))
+    setItemLoans((previous) => previous.map((entry) => entry.id === id ? {
+      ...entry, status: updated.status, decisionNote: updated.decision_note,
+      returnedAt: updated.returned_at ?? entry.returnedAt,
+      rejectionStage: updated.rejection_stage as LoanStatus | null ?? entry.rejectionStage,
+      returnPhotoPaths: uploadedPaths.length ? uploadedPaths : entry.returnPhotoPaths,
+      returnPhotos: signedPhotos.filter((photo): photo is DamagePhoto => photo !== null).length ? signedPhotos.filter((photo): photo is DamagePhoto => photo !== null) : entry.returnPhotos,
+      sarprasReport: updated.sarpras_report ?? entry.sarprasReport,
+      sarprasReportPath: updated.sarpras_report_path ?? entry.sarprasReportPath,
+    } : entry))
+    const { data: rows } = await supabase.from('room_inventory_items').select('*').eq('is_active', true).order('name')
+    if (rows) setInventoryItems(rows.map((item) => ({ id: item.id, roomId: item.room_id, name: item.name, quantity: item.quantity,
+      currentQuantity: currentInventoryQuantity(item.quantity, item.active_damaged_quantity, item.active_loaned_quantity ?? 0),
+      activeDamagedQuantity: item.active_damaged_quantity, activeLoanedQuantity: item.active_loaned_quantity ?? 0,
+      minimumStock: item.minimum_stock ?? 0, isActive: item.is_active })))
+    announce(`Tahap peminjaman diperbarui: ${loanStatusLabel(status)}.`)
+    return true
+  }
+
   async function submitTicket(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
+    if (photo.length === 0) {
+      announce('Lampirkan minimal 1 foto dokumentasi sebelum mengirim laporan.')
+      return
+    }
     const formElement = event.currentTarget
     const form = new FormData(formElement)
     const title = String(form.get('title') ?? '').trim()
@@ -1016,12 +1720,13 @@ export default function HomePage() {
     const damagedQuantity = Number(form.get('damagedQuantity'))
     const room = data.rooms.find((candidate) => candidate.id === roomId)
     if (!supabase || !authUser) return
+    const supabaseClient = supabase
     if (!room || !title || !equipment || !description || !Number.isInteger(damagedQuantity) || damagedQuantity < 1) {
       announce('Lengkapi ruangan, barang, jumlah rusak, judul, dan deskripsi laporan.')
       return
     }
     if (!isOther) {
-      const available = item?.quantity === null || !item ? 0 : Math.max(0, item.quantity - item.activeDamagedQuantity)
+      const available = item?.currentQuantity ?? 0
       if (!item || item.roomId !== room.id || !item.isActive || damagedQuantity > available) {
         announce(`Jumlah melebihi stok tersedia. Sisa stok ${available} unit.`)
         return
@@ -1029,46 +1734,55 @@ export default function HomePage() {
     }
 
     const ticketId = newId()
-    let photoPath: string | null = null
-    if (photo) {
-      const extension = photo.name.split('.').pop()?.toLowerCase() || 'jpg'
-      photoPath = `${authUser.id}/${ticketId}.${extension}`
-      const upload = await supabase.storage.from('damage-photos').upload(photoPath, photo.file, { upsert: false })
+    const uploadedPhotoPaths: string[] = []
+    for (const [index, selectedPhoto] of photo.entries()) {
+      const extension = selectedPhoto.name.split('.').pop()?.toLowerCase().replace(/[^a-z0-9]/g, '') || 'jpg'
+      const photoPath = `${authUser.id}/${ticketId}-${index + 1}.${extension}`
+      const upload = await supabase.storage.from('damage-photos').upload(photoPath, selectedPhoto.file, { upsert: false })
       if (upload.error) {
-        announce(formatActionError(upload.error, 'Foto gagal diunggah. Coba pilih foto lain atau hubungi Admin jika masalah berlanjut.'))
+        if (uploadedPhotoPaths.length > 0) await supabase.storage.from('damage-photos').remove(uploadedPhotoPaths)
+        announce(formatActionError(upload.error, `Foto ${selectedPhoto.name} gagal diunggah. Periksa koneksi atau pilih foto lain.`))
         return
       }
+      uploadedPhotoPaths.push(photoPath)
     }
     const { data: saved, error } = await supabase.from('damage_tickets').insert({
       reported_by: authUser.id, title, category, equipment, location: room.location, description,
-      room_id: room.id, inventory_item_id: item?.id ?? null, damaged_quantity: damagedQuantity, photo_url: photoPath,
+      room_id: room.id, inventory_item_id: item?.id ?? null, damaged_quantity: damagedQuantity,
+      photo_url: uploadedPhotoPaths[0] ?? null, photo_urls: uploadedPhotoPaths,
     }).select('*').single()
     if (error) {
-      if (photoPath) await supabase.storage.from('damage-photos').remove([photoPath])
+      if (uploadedPhotoPaths.length > 0) await supabase.storage.from('damage-photos').remove(uploadedPhotoPaths)
       announce(formatActionError(error, 'Laporan kerusakan gagal disimpan. Periksa isian lalu coba lagi.'))
       return
     }
-    let photoUrl: string | null = null
-    if (photoPath) photoUrl = (await supabase.storage.from('damage-photos').createSignedUrl(photoPath, 3600)).data?.signedUrl ?? null
+    const savedPhotos = (await Promise.all(uploadedPhotoPaths.map(async (path, index) => {
+      const { data: signedPhoto } = await supabaseClient.storage.from('damage-photos').createSignedUrl(path, 3600)
+      return signedPhoto?.signedUrl ? { path, url: signedPhoto.signedUrl, name: photo[index]?.name ?? `Foto ${index + 1}` } : null
+    }))).filter((entry): entry is DamagePhoto => entry !== null)
     const ticket: Ticket = {
-      id: saved.id, number: saved.ticket_number, title: saved.title, category: saved.category,
+      id: saved.id, number: saved.ticket_number, isArchived: false, title: saved.title, category: saved.category,
       equipment: saved.equipment, location: saved.location, description: saved.description,
       roomId: saved.room_id, roomName: room.name, inventoryItemId: saved.inventory_item_id,
       damagedQuantity: saved.damaged_quantity, damageSeverity: null,
       requesterId: saved.reported_by ?? authUser.id,
       requesterName: saved.reported_by_name ?? profile?.fullName ?? 'Pengaju',
-      photoName: photo ? 'Foto terlampir' : null, photoData: photoUrl, photoPath,
+      photos: savedPhotos,
       createdAt: saved.created_at, status: saved.status as TicketStatus,
-      rejectionNote: null, rejectionStage: null, sarprasReport: null, sarprasReportPath: null,
+      rejectionNote: null, rejectionStage: null, sarprasReport: null, sarprasReportPath: null, revisionDeclinedAt: null,
     }
     setData((previous) => ({ ...previous, tickets: [ticket, ...previous.tickets] }))
     if (item) {
       setInventoryItems((previous) => previous.map((candidate) => candidate.id === item.id
-        ? { ...candidate, activeDamagedQuantity: candidate.activeDamagedQuantity + damagedQuantity }
+        ? {
+          ...candidate,
+          activeDamagedQuantity: candidate.activeDamagedQuantity + damagedQuantity,
+          currentQuantity: candidate.currentQuantity === null ? null : Math.max(0, candidate.currentQuantity - damagedQuantity),
+        }
         : candidate))
     }
     formElement.reset()
-    setPhoto(null)
+    setPhoto([])
     setView('tickets')
     announce('Laporan berhasil disimpan dan dikirim ke Wakasek Sarpras.')
   }
@@ -1083,9 +1797,9 @@ export default function HomePage() {
     }
     let note: string | null = null
     if (status === 'ditolak') {
-      note = window.prompt('Tuliskan alasan penolakan (wajib):')?.trim() ?? ''
-      if (!note) {
-        announce('Penolakan dibatalkan. Alasan penolakan wajib diisi.')
+      note = (await dialogs.prompt({ title: 'Tolak laporan kerusakan', message: 'Tuliskan alasan penolakan minimal 5 karakter.', inputLabel: 'Alasan penolakan, minimal 5 karakter', minLength: 5, minLengthMessage: 'Penolakan belum dapat dilanjutkan. Alasan harus berisi minimal 5 karakter.' }))?.trim() ?? ''
+      if (!note || note.length < 5) {
+        announce('Penolakan dibatalkan. Alasan harus berisi minimal 5 karakter.')
         return
       }
     }
@@ -1117,9 +1831,15 @@ export default function HomePage() {
     if (currentTicket.inventoryItemId && wasActive !== isActive) {
       const quantityChange = (isActive ? 1 : -1) * (currentTicket.damagedQuantity ?? 0)
       setInventoryItems((previous) => previous.map((item) => item.id === currentTicket.inventoryItemId
-        ? { ...item, activeDamagedQuantity: Math.max(0, item.activeDamagedQuantity + quantityChange) }
+        ? {
+          ...item,
+          activeDamagedQuantity: Math.max(0, item.activeDamagedQuantity + quantityChange),
+          currentQuantity: item.currentQuantity === null ? null : Math.max(0, item.currentQuantity - quantityChange),
+        }
         : item))
     }
+    const { data: auditRows } = await supabase.from('damage_ticket_audit').select('id,ticket_id,ticket_number,action,actor_role,reason,occurred_at').eq('ticket_id', ticketId).order('occurred_at', { ascending: false })
+    if (auditRows) setTicketAudit((previous) => [...(auditRows as TicketAuditEntry[]), ...previous.filter((entry) => entry.ticket_id !== ticketId)])
     announce(`Status laporan disimpan: ${TICKET_LABELS[status]}.`)
   }
 
@@ -1191,7 +1911,10 @@ export default function HomePage() {
     if (error) {
       await supabase.storage.from('booking-letters').remove([letterPath])
       setBookingSubmitting(false)
-      announce(formatActionError(error, 'Pengajuan booking gagal disimpan. Periksa isian lalu coba lagi.'))
+      const scheduleConflict = /bertabrakan|overlap|jadwal.*aktif|waktu.*ruangan/i.test(error.message)
+      announce(scheduleConflict
+        ? 'Slot ruangan baru saja terisi atau berbenturan dengan pemakaian lain. Booking tidak disimpan. Pilih waktu kosong, lalu ajukan ulang.'
+        : formatActionError(error, 'Pengajuan booking gagal disimpan. Periksa isian lalu coba lagi.'))
       return
     }
     setBookingSubmitting(false)
@@ -1202,7 +1925,7 @@ export default function HomePage() {
       letterId: saved.letter_path, letterName: bookingLetter.name,
       requester: saved.requested_by_name ?? profile.fullName, requesterId: authUser.id,
       createdAt: saved.created_at, status: saved.status as BookingStatus,
-      rejectionNote: null, rejectionStage: null, sarprasReport: null, sarprasReportPath: null,
+      rejectionNote: null, rejectionStage: null, sarprasReport: null, sarprasReportPath: null, revisionDeclinedAt: null,
     }
     setData((previous) => ({ ...previous, bookings: [booking, ...previous.bookings] }))
     formElement.reset()
@@ -1258,6 +1981,28 @@ export default function HomePage() {
     })
   }
 
+  function prepareLoanRecommendation(loan: ItemLoan) {
+    previousFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    const item = inventoryItems.find((row) => row.id === loan.itemId)
+    const source = data.rooms.find((room) => room.id === loan.sourceRoomId)
+    const destination = data.rooms.find((room) => room.id === loan.destinationRoomId)
+    setRecommendationMode('text')
+    setRecommendationText('')
+    setRecommendationPdf(null)
+    setRecommendationDraft({
+      kind: 'loan', id: loan.id, title: 'Rekomendasi peminjaman barang', reference: loan.id,
+      details: [
+        `Pemohon: ${loan.requesterName}`,
+        `Barang: ${item?.name ?? 'Barang'}`,
+        `Jumlah: ${loan.quantity} unit`,
+        `Ruangan asal: ${source?.name ?? 'Ruangan'}`,
+        `Ruangan tujuan: ${destination?.name ?? 'Ruangan'}`,
+        `Rencana pengembalian: ${formatDate(loan.expectedReturnDate)}`,
+        `Alasan peminjaman: ${loan.reason}`,
+      ],
+    })
+  }
+
   async function submitRecommendation(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     const draft = recommendationDraft
@@ -1284,6 +2029,32 @@ export default function HomePage() {
     if (upload.error) {
       setRecommendationSubmitting(false)
       announce(formatActionError(upload.error, 'PDF rekomendasi gagal diunggah. Coba pilih file lagi.'))
+      return
+    }
+
+    if (draft.kind === 'loan') {
+      const { data: updated, error } = await supabase.rpc('submit_room_item_loan_recommendation', {
+        p_loan_id: draft.id,
+        p_report: recommendationMode === 'text' ? report : null,
+        p_report_path: path,
+      })
+      if (error || !updated) {
+        await supabase.storage.from('sarpras-reports').remove([path])
+        setRecommendationSubmitting(false)
+        announce(error ? formatActionError(error, 'Rekomendasi peminjaman gagal diteruskan. Coba lagi.') : 'Pengajuan tidak ditemukan. Muat ulang daftar lalu coba lagi.')
+        return
+      }
+      setItemLoans((previous) => previous.map((loan) => loan.id === draft.id ? {
+        ...loan, status: updated.status as LoanStatus,
+        sarprasReport: updated.sarpras_report ?? null,
+        sarprasReportPath: updated.sarpras_report_path ?? path,
+      } : loan))
+      setRecommendationSubmitting(false)
+      setRecommendationDraft(null)
+      setRecommendationMode('text')
+      setRecommendationText('')
+      setRecommendationPdf(null)
+      announce('PDF rekomendasi tersimpan dan pengajuan diteruskan kepada Kepala Sekolah.')
       return
     }
 
@@ -1319,12 +2090,54 @@ export default function HomePage() {
     announce('Rekomendasi dan PDF Sarpras tersimpan, permintaan diteruskan ke Kepala Sekolah.')
   }
 
-  function openTicketPhoto(name: string, url: string) {
+  function openTicketPhoto(name: string, photos: DamagePhoto[], index = 0) {
+    if (photos.length === 0) return
     previousFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
-    setOpenPhoto({ name, url })
+    setPhotoZoom(1)
+    setOpenPhoto({ name, photos, index })
   }
 
-  async function deleteTickets(ticketIds: string[]) {
+  async function readArchivedPhoto(path: string, label: string) {
+    if (!supabase || profile?.role !== 'admin') return
+    const { data: signed, error } = await supabase.storage.from('damage-photos').createSignedUrl(path, 3600)
+    if (error || !signed?.signedUrl) {
+      announce(formatActionError(error ?? {}, 'Foto arsip gagal dibuka.'))
+      return
+    }
+    openTicketPhoto(label, [{ path, url: signed.signedUrl, name: label }])
+  }
+
+  function startPhotoPan(event: ReactPointerEvent<HTMLImageElement>) {
+    if (photoZoom <= 1 || event.button !== 0) return
+    event.preventDefault()
+    photoDragOrigin.current = {
+      pointerId: event.pointerId,
+      pointerX: event.clientX,
+      pointerY: event.clientY,
+      panX: photoPan.x,
+      panY: photoPan.y,
+    }
+    setPhotoDragging(true)
+    event.currentTarget.setPointerCapture(event.pointerId)
+  }
+
+  function movePhotoPan(event: ReactPointerEvent<HTMLImageElement>) {
+    const origin = photoDragOrigin.current
+    if (!origin || origin.pointerId !== event.pointerId) return
+    setPhotoPan({
+      x: origin.panX + event.clientX - origin.pointerX,
+      y: origin.panY + event.clientY - origin.pointerY,
+    })
+  }
+
+  function finishPhotoPan(event: ReactPointerEvent<HTMLImageElement>) {
+    if (photoDragOrigin.current?.pointerId !== event.pointerId) return
+    photoDragOrigin.current = null
+    setPhotoDragging(false)
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId)
+  }
+
+  async function deleteTickets(ticketIds: string[], reason: string, confirmation: string) {
     if (!supabase || profile?.role !== 'admin' || ticketIds.length === 0) {
       announce('Hanya Admin yang dapat menghapus laporan kerusakan.')
       return false
@@ -1334,81 +2147,49 @@ export default function HomePage() {
       announce('Sebagian laporan yang dipilih sudah tidak tersedia. Muat ulang daftar lalu coba lagi.')
       return false
     }
-    const { data: deletedRows, error } = await supabase.from('damage_tickets').delete().in('id', ticketIds).select('id')
-    if (error || !deletedRows || deletedRows.length !== ticketIds.length) {
-      announce(error ? formatActionError(error, 'Laporan kerusakan gagal dihapus. Muat ulang daftar lalu coba lagi.') : 'Laporan tidak terhapus. Muat ulang daftar lalu coba lagi.')
+    const { data: deletionResult, error } = await supabase.functions.invoke('admin-delete-damage-tickets', {
+      body: { ticketIds, reason, confirmation },
+    })
+    if (error || !deletionResult) {
+      announce(error ? await edgeFunctionErrorMessage(error, 'Penghapusan gagal.') : 'Penghapusan tidak mendapat konfirmasi dari Supabase.')
       return false
     }
-
-    setData((previous) => ({ ...previous, tickets: previous.tickets.filter((ticket) => !ticketIds.includes(ticket.id)) }))
-    const photoPaths = ticketsToDelete.map((ticket) => ticket.photoPath).filter((path): path is string => Boolean(path))
-    const reportPaths = ticketsToDelete.map((ticket) => ticket.sarprasReportPath).filter((path): path is string => Boolean(path))
-    const cleanupErrors: string[] = []
-    if (photoPaths.length > 0) {
-      const { error: cleanupError } = await supabase.storage.from('damage-photos').remove(photoPaths)
-      if (cleanupError) cleanupErrors.push(cleanupError.message)
+    const cleanupErrors = Array.isArray(deletionResult.cleanupErrors) ? deletionResult.cleanupErrors as string[] : []
+    if (Number(deletionResult.deletedCount) > 0) {
+      setData((previous) => ({ ...previous, tickets: previous.tickets.filter((ticket) => !ticketIds.includes(ticket.id)) }))
     }
-    if (reportPaths.length > 0) {
-      const { error: cleanupError } = await supabase.storage.from('sarpras-reports').remove(reportPaths)
-      if (cleanupError) cleanupErrors.push(cleanupError.message)
+    if (cleanupErrors.length === 0 && Number(deletionResult.removedPhotos ?? 0) + Number(deletionResult.removedReports ?? 0) === 0 && (Number(deletionResult.photoPaths ?? 0) + Number(deletionResult.reportPaths ?? 0)) > 0) {
+      cleanupErrors.push('Supabase tidak mengonfirmasi penghapusan file. Jalankan ulang pembersihan dari audit.')
     }
     const { data: inventoryRows, error: inventoryError } = await supabase.from('room_inventory_items').select('*').eq('is_active', true).order('name')
     if (inventoryError) cleanupErrors.push(`Dataset barang tidak dapat diperbarui: ${inventoryError.message}`)
     else setInventoryItems((inventoryRows ?? []).map((item) => ({
       id: item.id, roomId: item.room_id, name: item.name, quantity: item.quantity,
-      activeDamagedQuantity: item.active_damaged_quantity, isActive: item.is_active,
+      currentQuantity: currentInventoryQuantity(item.quantity, item.active_damaged_quantity, item.active_loaned_quantity ?? 0),
+      activeDamagedQuantity: item.active_damaged_quantity, activeLoanedQuantity: item.active_loaned_quantity ?? 0,
+      minimumStock: item.minimum_stock ?? 0, isActive: item.is_active,
     })))
 
     if (cleanupErrors.length > 0) {
-      announce(`${deletedRows.length} laporan dihapus, tetapi sebagian foto atau PDF gagal dihapus, atau dataset gagal diperbarui. Coba muat ulang halaman.`)
+      announce(`${Number(deletionResult.deletedCount ?? 0)} laporan dihapus, tetapi sebagian foto atau PDF gagal dibersihkan. Coba ulangi pembersihan dari audit atau periksa log Edge Function.`)
     } else {
-      announce(`${deletedRows.length} laporan kerusakan berhasil dihapus.`)
+      announce(deletionResult.message ?? `${Number(deletionResult.deletedCount ?? 0)} laporan kerusakan berhasil dihapus.`)
     }
     return true
   }
 
+
   async function deleteBookings(bookingIds: string[]) {
-    if (!supabase || profile?.role !== 'admin' || bookingIds.length === 0) {
-      announce('Hanya Admin yang dapat menghapus riwayat booking.')
-      return false
-    }
-    const bookingsToDelete = data.bookings.filter((booking) => bookingIds.includes(booking.id))
-    if (bookingsToDelete.length !== bookingIds.length) {
-      announce('Sebagian booking yang dipilih sudah tidak tersedia. Muat ulang daftar lalu coba lagi.')
-      return false
-    }
-    const { data: deletedRows, error } = await supabase.from('room_bookings').delete().in('id', bookingIds).select('id')
-    if (error || !deletedRows || deletedRows.length !== bookingIds.length) {
-      announce(error ? formatActionError(error, 'Riwayat booking gagal dihapus. Muat ulang daftar lalu coba lagi.') : 'Booking tidak terhapus. Muat ulang daftar lalu coba lagi.')
-      return false
-    }
-    setData((previous) => ({ ...previous, bookings: previous.bookings.filter((booking) => !bookingIds.includes(booking.id)) }))
-    const letterPaths = bookingsToDelete.map((booking) => booking.letterId).filter((path): path is string => Boolean(path))
-    const reportPaths = bookingsToDelete.map((booking) => booking.sarprasReportPath).filter((path): path is string => Boolean(path))
-    const cleanupErrors: string[] = []
-    if (letterPaths.length > 0) {
-      const { error: cleanupError } = await supabase.storage.from('booking-letters').remove(letterPaths)
-      if (cleanupError) cleanupErrors.push(cleanupError.message)
-    }
-    if (reportPaths.length > 0) {
-      const { error: cleanupError } = await supabase.storage.from('sarpras-reports').remove(reportPaths)
-      if (cleanupError) cleanupErrors.push(cleanupError.message)
-    }
-    if (cleanupErrors.length > 0) {
-      announce(`${deletedRows.length} booking dihapus, tetapi sebagian PDF gagal dihapus. Coba muat ulang halaman.`)
-    } else {
-      announce(`${deletedRows.length} riwayat booking berhasil dihapus.`)
-    }
-    return true
+    return deleteArchivedHistory('booking', bookingIds)
   }
 
   async function updateBooking(bookingId: string, status: BookingStatus) {
     if (!supabase || !profile) return
     let note: string | null = null
     if (status === 'ditolak') {
-      note = window.prompt('Tuliskan alasan penolakan (wajib):')?.trim() ?? ''
-      if (!note) {
-        announce('Penolakan dibatalkan. Alasan penolakan wajib diisi.')
+      note = (await dialogs.prompt({ title: 'Tolak booking', message: 'Tuliskan alasan penolakan minimal 5 karakter.', inputLabel: 'Alasan penolakan, minimal 5 karakter', minLength: 5, minLengthMessage: 'Penolakan belum dapat dilanjutkan. Alasan harus berisi minimal 5 karakter.' }))?.trim() ?? ''
+      if (!note || note.length < 5) {
+        announce('Penolakan dibatalkan. Alasan harus berisi minimal 5 karakter.')
         return
       }
     }
@@ -1513,7 +2294,7 @@ export default function HomePage() {
     if (!supabase) return
     const room = data.rooms.find((item) => item.id === roomId)
     if (!room) return
-    if (!window.confirm(`Hapus permanen ${room.name} (${room.code})? Semua riwayat booking ruangan ini akan ikut dihapus. Tindakan ini tidak dapat dibatalkan.`)) return
+    if (!await dialogs.confirm(`Hapus permanen ${room.name} (${room.code})? Semua riwayat booking ruangan ini akan ikut dihapus. Tindakan ini tidak dapat dibatalkan.`)) return
 
     const { error } = await supabase.from('rooms').delete().eq('id', roomId)
     if (error) {
@@ -1537,11 +2318,23 @@ export default function HomePage() {
     const form = new FormData(event.currentTarget)
     const name = String(form.get('name') ?? '').trim()
     const code = String(form.get('code') ?? '').trim()
-    const location = String(form.get('location') ?? '').trim()
+    const locationInput = String(form.get('location') ?? '').trim()
+    const floor = Number(form.get('floor'))
+    const position = Number(form.get('position'))
+    const location = [1, 2, 3].includes(floor) ? roomLocationForFloor(locationInput, floor as 1 | 2 | 3) : ''
     const capacity = Number(form.get('capacity'))
     const facilities = String(form.get('facilities') ?? '').trim()
-    if (!name || !code || !location || !Number.isInteger(capacity) || capacity < 1) {
-      announce('Isi nama, kode, lokasi, dan kapasitas ruangan yang valid.')
+    if (!name || !code || !locationInput || !location || ![1, 2, 3].includes(position) || !Number.isInteger(capacity) || capacity < 1) {
+      announce('Isi nama, kode, lokasi, lantai, posisi denah, dan kapasitas ruangan yang valid.')
+      return false
+    }
+    const roomsOnTargetFloor = data.rooms.filter((room) => room.id !== roomId && roomFloorplanFloor(room.name, room.location, room.floorplanFloor) === floor)
+    if (roomsOnTargetFloor.length >= 3) {
+      announce(`Lantai ${floor} sudah memiliki maksimal 3 ruangan.`)
+      return false
+    }
+    if (roomsOnTargetFloor.some((room) => roomFloorplanPosition(room.name, room.floorplanPosition) === position)) {
+      announce(`Posisi ${position} di lantai ${floor} sudah dipakai ruangan lain.`)
       return false
     }
     const conflictingBooking = data.bookings.find((booking) =>
@@ -1555,16 +2348,18 @@ export default function HomePage() {
     }
     if (!supabase) return false
     const { data: saved, error } = await supabase.from('rooms').update({
-      name, code, location, capacity, facilities: facilities || null, updated_at: new Date().toISOString(),
+      name, code, location, floorplan_floor: floor, floorplan_position: position,
+      capacity, facilities: facilities || null, updated_at: new Date().toISOString(),
     }).eq('id', roomId).select('*').single()
     if (error) {
       announce(error.code === '23505'
-        ? 'Kode ruangan sudah dipakai. Gunakan kode yang berbeda.'
+        ? 'Kode ruangan atau posisi denah sudah dipakai. Pilih kode dan posisi yang berbeda.'
         : formatActionError(error, 'Perubahan data ruangan gagal disimpan. Periksa kembali data lalu coba lagi.'))
       return false
     }
     setData((previous) => ({ ...previous, rooms: previous.rooms.map((room) => room.id === roomId ? {
       ...room, name: saved.name, code: saved.code, location: saved.location, capacity: saved.capacity,
+      floorplanFloor: saved.floorplan_floor as 1 | 2 | 3, floorplanPosition: saved.floorplan_position as 1 | 2 | 3,
       facilities: saved.facilities ?? 'Belum dicantumkan.',
     } : room) }))
     announce(`Data ruangan ${saved.name} berhasil diperbarui.`)
@@ -1576,23 +2371,36 @@ export default function HomePage() {
     const form = new FormData(event.currentTarget)
     const name = String(form.get('name') ?? '').trim()
     const code = String(form.get('code') ?? '').trim()
-    const location = String(form.get('location') ?? '').trim()
+    const locationInput = String(form.get('location') ?? '').trim()
+    const floor = Number(form.get('floor'))
+    const position = Number(form.get('position'))
+    const location = [1, 2, 3].includes(floor) ? roomLocationForFloor(locationInput, floor as 1 | 2 | 3) : ''
     const capacity = Number(form.get('capacity'))
     const facilities = String(form.get('facilities') ?? '').trim()
-    if (!name || !code || !location || !Number.isInteger(capacity) || capacity < 1) {
-      announce('Lengkapi nama, kode, lokasi, dan kapasitas ruangan yang valid.')
+    if (!name || !code || !locationInput || !location || ![1, 2, 3].includes(position) || !Number.isInteger(capacity) || capacity < 1) {
+      announce('Lengkapi nama, kode, lokasi, lantai, posisi denah, dan kapasitas ruangan yang valid.')
+      return
+    }
+    const roomsOnTargetFloor = data.rooms.filter((room) => roomFloorplanFloor(room.name, room.location, room.floorplanFloor) === floor)
+    if (roomsOnTargetFloor.length >= 3) {
+      announce(`Lantai ${floor} sudah memiliki maksimal 3 ruangan.`)
+      return
+    }
+    if (roomsOnTargetFloor.some((room) => roomFloorplanPosition(room.name, room.floorplanPosition) === position)) {
+      announce(`Posisi ${position} di lantai ${floor} sudah dipakai ruangan lain.`)
       return
     }
     if (!supabase) return
-    const { data: saved, error } = await supabase.from('rooms').insert({ code, name, location, capacity, status: 'tentatif', facilities: facilities || null }).select('*').single()
+    const { data: saved, error } = await supabase.from('rooms').insert({ code, name, location, floorplan_floor: floor, floorplan_position: position, capacity, status: 'tentatif', facilities: facilities || null }).select('*').single()
     if (error) {
       announce(error.code === '23505'
-        ? 'Kode ruangan sudah dipakai. Gunakan kode yang berbeda.'
+        ? 'Kode ruangan atau posisi denah sudah dipakai. Pilih kode dan posisi yang berbeda.'
         : formatActionError(error, 'Ruangan gagal ditambahkan. Periksa kembali data lalu coba lagi.'))
       return
     }
     const room: Room = {
       id: saved.id, code: saved.code, name: saved.name, location: saved.location, capacity: saved.capacity,
+      floorplanFloor: saved.floorplan_floor as 1 | 2 | 3, floorplanPosition: saved.floorplan_position as 1 | 2 | 3,
       status: 'tentatif', isArchived: false, occupiedFrom: saved.occupied_from, occupiedUntil: saved.occupied_until, facilities: saved.facilities ?? 'Belum dicantumkan.',
     }
     setData((previous) => ({ ...previous, rooms: [...previous.rooms, room] }))
@@ -1649,27 +2457,37 @@ export default function HomePage() {
     setRecommendationPdf(file)
   }
 
-  function handlePhoto(event: ChangeEvent<HTMLInputElement>) {
-    const file = event.target.files?.[0]
-    if (!file) {
-      setPhoto(null)
+  async function handlePhoto(event: ChangeEvent<HTMLInputElement>) {
+    const files = Array.from(event.target.files ?? [])
+    event.currentTarget.value = ''
+    if (files.length === 0) return
+
+    const allowedPhotoTypes = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif'])
+    const invalidType = files.find((file) => !allowedPhotoTypes.has(file.type))
+    if (invalidType) {
+      announce(`${invalidType.name} tidak didukung. Pilih foto JPG, PNG, WebP, atau GIF.`)
       return
     }
-    if (!file.type.startsWith('image/')) {
-      setPhoto(null)
-      announce('Pilih file gambar untuk dokumentasi kerusakan.')
-      event.target.value = ''
+    const oversized = files.find((file) => file.size > 3 * 1024 * 1024)
+    if (oversized) {
+      announce(`${oversized.name} lebih dari 3 MB. Pilih foto yang lebih kecil.`)
       return
     }
-    if (file.size > 3 * 1024 * 1024) {
-      setPhoto(null)
-      announce('Ukuran foto maksimal 3 MB.')
-      event.target.value = ''
-      return
+    try {
+      const selections = await Promise.all(files.map((file) => new Promise<PhotoSelection>((resolve, reject) => {
+        const reader = new FileReader()
+        reader.onload = () => resolve({ name: file.name, data: String(reader.result), file })
+        reader.onerror = () => reject(new Error(`Foto ${file.name} tidak dapat dibaca.`))
+        reader.readAsDataURL(file)
+      })))
+      setPhoto((current) => [...current, ...selections])
+    } catch (error) {
+      announce(error instanceof Error ? error.message : 'Foto tidak dapat dibaca. Coba pilih ulang.')
     }
-    const reader = new FileReader()
-    reader.onload = () => setPhoto({ name: file.name, data: String(reader.result), file })
-    reader.readAsDataURL(file)
+  }
+
+  function removePhoto(index: number) {
+    setPhoto((current) => current.filter((_, photoIndex) => photoIndex !== index))
   }
 
   const heading = view === 'reviews' ? reviewLabel : currentView?.label ?? 'Ringkasan'
@@ -1684,7 +2502,7 @@ export default function HomePage() {
   )
 
   return (
-    <div className="app-shell">
+    <div className="app-shell" onInvalidCapture={setIndonesianValidationMessage} onInputCapture={clearIndonesianValidationMessage} onChangeCapture={clearIndonesianValidationMessage}>
       <aside className={`sidebar ${mobileNavOpen ? 'sidebar-open' : ''}`}>
         <div className="brand">
           <BrandLogo className="brand-logo sidebar-brand-logo" />
@@ -1703,9 +2521,10 @@ export default function HomePage() {
             <button key={id} className={`nav-item ${view === id ? 'nav-item-active' : ''}`} onClick={() => changeView(id)}>
               <Icon size={18} strokeWidth={1.8} />
               <span>{label}</span>
-              {id === 'reviews' && reviewCount > 0 && (
-                <span className="nav-count">{reviewCount}</span>
-              )}
+              {id === 'reviews' && reviewCount > 0 && <span className="nav-count">{reviewCount}</span>}
+              {id === 'tickets' && ticketActionCount > 0 && <span className="nav-count" aria-label={`${ticketActionCount} laporan perlu ditindaklanjuti`}>{ticketActionCount}</span>}
+              {id === 'booking' && bookingActionCount > 0 && <span className="nav-count" aria-label={`${bookingActionCount} booking perlu ditindaklanjuti`}>{bookingActionCount}</span>}
+              {id === 'loans' && pendingLoanCount > 0 && <span className="nav-count" aria-label={`${pendingLoanCount} peminjaman menunggu tindakan`}>{pendingLoanCount}</span>}
             </button>
           ))}
         </nav>
@@ -1751,6 +2570,8 @@ export default function HomePage() {
                   bookings={currentBookings}
                   rooms={data.rooms}
                   accounts={data.accounts}
+                  inventoryItems={inventoryItems}
+                  procurementRequests={procurementRequests}
                   now={now}
                   pendingTickets={pendingTickets.length}
                   pendingBookings={pendingBookings.length}
@@ -1762,14 +2583,18 @@ export default function HomePage() {
                   role={role}
                   requesterId={authUser.id}
                   tickets={currentTickets}
+                  audit={ticketAudit}
+                  onArchive={setTicketArchived}
                   onNavigate={changeView}
                   onDeleteTickets={deleteTickets}
                   onOpenPhoto={openTicketPhoto}
                   onReadReport={readSarprasReport}
+                  onStartRevision={(record) => setRevisionTarget({ kind: 'ticket', record })}
+                  onDeclineRevision={(record) => { void handleSubmissionRevision({ kind: 'ticket', record }, 'decline') }}
                 />
               )}
               {view === 'new-ticket' && role === 'guru' && (
-                <NewTicketView rooms={data.rooms} inventoryItems={inventoryItems} photo={photo} onPhotoChange={handlePhoto} onSubmit={submitTicket} />
+                <NewTicketView rooms={data.rooms} inventoryItems={inventoryItems} photo={photo} onPhotoChange={handlePhoto} onRemovePhoto={removePhoto} onSubmit={submitTicket} />
               )}
               {view === 'booking' && (
                 <BookingView
@@ -1797,16 +2622,24 @@ export default function HomePage() {
                   onSubmit={submitBooking}
                   onCancel={(id) => updateBooking(id, 'dibatalkan')}
                   onDeleteBookings={deleteBookings}
+                  onArchiveHistory={archiveWorkflowHistory}
                   onReadLetter={readBookingLetter}
                   onReadReport={readSarprasReport}
+                  onStartRevision={(record) => setRevisionTarget({ kind: 'booking', record })}
+                  onDeclineRevision={(record) => { void handleSubmissionRevision({ kind: 'booking', record }, 'decline') }}
                 />
               )}
-              {view === 'dataset' && <DatasetView role={role} rooms={data.rooms} inventoryItems={inventoryItems} onAddItem={addInventoryItem} onUpdateQuantity={updateInventoryQuantity} onArchiveItem={archiveInventoryItem} />}
+              {view === 'dataset' && <DatasetView role={role} userId={authUser.id} rooms={data.rooms} inventoryItems={inventoryItems} procurementRequests={procurementRequests} onAddItem={addInventoryItem} onUpdateQuantity={updateInventoryQuantity} onArchiveItem={archiveInventoryItem} onSetMinimum={setMinimumStock} onSubmitProcurement={submitProcurement} onStartRevision={(record) => setRevisionTarget({ kind: 'procurement', record })} onDeclineRevision={(record) => { void handleSubmissionRevision({ kind: 'procurement', record }, 'decline') }} onArchiveHistory={archiveWorkflowHistory} onDeleteHistory={deleteArchivedHistory} />}
+              {view === 'loans' && <LoansView role={role} userId={authUser.id} rooms={data.rooms} items={inventoryItems} loans={itemLoans} now={now} onCreate={createLoan} onTransition={transitionLoan} onReadReport={readSarprasReport} onPrepareRecommendation={prepareLoanRecommendation} onStartRevision={(record) => setRevisionTarget({ kind: 'loan', record })} onDeclineRevision={(record) => { void handleSubmissionRevision({ kind: 'loan', record }, 'decline') }} onOpenPhoto={openTicketPhoto} onNotice={announce} onArchiveHistory={archiveWorkflowHistory} onDeleteHistory={deleteArchivedHistory} />}
               {view === 'reviews' && isReviewer && (
                 <ReviewView
                   role={role}
                   tickets={data.tickets}
                   bookings={data.bookings}
+                  procurementRequests={procurementRequests}
+                  inventoryItems={inventoryItems}
+                  onReviewProcurement={reviewProcurement}
+                  onCompleteProcurement={completeProcurement}
                   rooms={data.rooms}
                   onTicketUpdate={updateTicket}
                   onBookingUpdate={updateBooking}
@@ -1815,6 +2648,8 @@ export default function HomePage() {
                   onPrepareTicketReport={prepareTicketRecommendation}
                   onPrepareBookingReport={prepareBookingRecommendation}
                   onOpenPhoto={openTicketPhoto}
+                  onArchiveHistory={archiveWorkflowHistory}
+                  onDeleteHistory={deleteArchivedHistory}
                 />
               )}
               {view === 'rooms' && (role === 'admin' || role === 'sarpras') && (
@@ -1828,6 +2663,16 @@ export default function HomePage() {
                   onSetArchived={setRoomArchived}
                   onSetOccupancy={setRoomOccupancy}
                   onClearOccupancy={clearRoomOccupancy}
+                />
+              )}
+              {view === 'revision-archives' && role === 'admin' && (
+                <RevisionArchivesView
+                  archives={revisionArchives}
+                  loading={revisionArchivesLoading}
+                  error={revisionArchivesError}
+                  onReadPhoto={(path, label) => { void readArchivedPhoto(path, label) }}
+                  onReadPdf={(path, label) => { void readStoredPdf('booking-letters', path, label) }}
+                  onDeleteHistory={deleteArchivedHistory}
                 />
               )}
               {view === 'accounts' && role === 'admin' && (
@@ -1856,10 +2701,31 @@ export default function HomePage() {
         if (event.target === event.currentTarget) setOpenPhoto(null)
       }}>
         <section className="photo-dialog" role="dialog" aria-modal="true" aria-label={`Foto kerusakan: ${openPhoto.name}`}>
-          <header><div><ImagePlus size={18} /><strong>{openPhoto.name}</strong></div><button className="icon-button photo-dialog-close" onClick={() => setOpenPhoto(null)} aria-label="Tutup foto"><X size={18} /></button></header>
-          <div className="photo-dialog-image"><Image src={openPhoto.url} alt={`Foto kerusakan ${openPhoto.name}`} width={1600} height={1200} unoptimized /></div>
+          <header>
+            <div><ImagePlus size={18} /><strong>{openPhoto.name} · {openPhoto.photos[openPhoto.index]?.name}</strong><span className="photo-counter">{openPhoto.index + 1} / {openPhoto.photos.length}</span></div>
+            <div className="photo-dialog-tools">
+              <button className="button button-quiet" onClick={() => setPhotoZoom((zoom) => Math.max(1, Number((zoom - 0.25).toFixed(2))))} disabled={photoZoom <= 1} aria-label="Perkecil foto"><ZoomOut size={15} /></button>
+              <span className="photo-zoom-value">{Math.round(photoZoom * 100)}%</span>
+              {photoZoom > 1 && <span className="photo-pan-hint">Tarik foto untuk menggeser</span>}
+              <button className="button button-quiet" onClick={() => setPhotoZoom((zoom) => Math.min(4, Number((zoom + 0.25).toFixed(2))))} disabled={photoZoom >= 4} aria-label="Perbesar foto"><ZoomIn size={15} /></button>
+              <button className="button button-quiet photo-dialog-close" onClick={() => setOpenPhoto(null)} aria-label="Tutup foto"><X size={18} /></button>
+            </div>
+          </header>
+          <div className="photo-dialog-image">
+            <button className="photo-nav-button" onClick={() => { setOpenPhoto((current) => current ? { ...current, index: (current.index - 1 + current.photos.length) % current.photos.length } : current); setPhotoZoom(1) }} disabled={openPhoto.photos.length < 2} aria-label="Foto sebelumnya"><ChevronLeft size={22} /></button>
+            <Image key={openPhoto.photos[openPhoto.index]?.path} src={openPhoto.photos[openPhoto.index]?.url ?? ''} alt={`Foto ${openPhoto.index + 1} kerusakan ${openPhoto.name}`} width={1600} height={1200} unoptimized
+              className={photoDragging ? 'photo-dragging' : undefined}
+              style={{ transform: `translate(${photoPan.x}px, ${photoPan.y}px) scale(${photoZoom})`, cursor: photoZoom > 1 ? photoDragging ? 'grabbing' : 'grab' : 'default', touchAction: photoZoom > 1 ? 'none' : 'auto' }}
+              onPointerDown={startPhotoPan} onPointerMove={movePhotoPan} onPointerUp={finishPhotoPan} onPointerCancel={finishPhotoPan} onDragStart={(event) => event.preventDefault()} />
+            <button className="photo-nav-button" onClick={() => { setOpenPhoto((current) => current ? { ...current, index: (current.index + 1) % current.photos.length } : current); setPhotoZoom(1) }} disabled={openPhoto.photos.length < 2} aria-label="Foto berikutnya"><ChevronRight size={22} /></button>
+          </div>
         </section>
       </div>}
+      {revisionTarget && <RevisionEditor key={`${revisionTarget.kind}-${revisionTarget.record.id}`} target={revisionTarget} rooms={data.rooms} items={inventoryItems} onClose={() => setRevisionTarget(null)} onSave={async (values, files) => {
+        const saved = await handleSubmissionRevision(revisionTarget, 'revise', values, files)
+        if (saved) setRevisionTarget(null)
+        return saved
+      }} />}
       {recommendationDraft && <div className="document-overlay report-overlay" role="presentation" onMouseDown={(event) => {
         if (event.target === event.currentTarget && !recommendationSubmitting) setRecommendationDraft(null)
       }}>
@@ -1896,9 +2762,71 @@ export default function HomePage() {
           </form>
         </section>
       </div>}
-      {notice && <div className={`toast${noticeIsError ? ' toast-error' : ''}`} role={noticeIsError ? 'alert' : 'status'}>
-        {noticeIsError ? <X size={17} aria-hidden="true" /> : <Check size={17} aria-hidden="true" />}{notice}
-      </div>}
+      <GlobalToast notice={notice} isError={noticeIsError} />
+    </div>
+  )
+}
+
+function GlobalToast({ notice, isError }: { notice: string; isError: boolean }) {
+  const [mounted, setMounted] = useState(false)
+  useEffect(() => setMounted(true), [])
+  if (!mounted || !notice) return null
+  return createPortal(
+    <div className={`toast${isError ? ' toast-error' : ''}`} role={isError ? 'alert' : 'status'}>
+      {isError ? <X size={17} aria-hidden="true" /> : <Check size={17} aria-hidden="true" />}{notice}
+    </div>,
+    document.body,
+  )
+}
+
+function RevisionArchivesView({ archives, loading, error, onReadPhoto, onReadPdf, onDeleteHistory }: {
+  archives: SubmissionRevisionArchive[]
+  loading: boolean
+  error: string
+  onReadPhoto: (path: string, label: string) => void
+  onReadPdf: (path: string, label: string) => void
+  onDeleteHistory: (kind: ManagedHistoryKind, ids: string[]) => Promise<boolean>
+}) {
+  const kindLabels: Record<SubmissionRevisionArchive['submission_kind'], string> = {
+    ticket: 'Laporan kerusakan',
+    booking: 'Booking ruangan',
+    loan: 'Peminjaman barang',
+    procurement: 'Pengadaan barang',
+  }
+
+  return (
+    <div className="page-stack">
+      <section className="page-intro">
+        <div><p className="eyebrow">KHUSUS ADMIN</p><h2>Arsip revisi</h2><p>Versi pengajuan sebelum direvisi tersimpan di sini dan tidak ditampilkan sebagai pengajuan aktif.</p></div>
+      </section>
+      {loading && <div className="loading-state" role="status">Memuat arsip revisi...</div>}
+      {error && <p className="auth-message auth-error" role="alert">{error}</p>}
+      {!loading && !error && archives.length === 0 && (
+        <section className="panel empty-state"><div className="empty-icon"><Archive size={20} /></div><h3>Belum ada arsip revisi</h3><p>Versi sebelumnya akan muncul setelah pengajuan direvisi.</p></section>
+      )}
+      {!loading && !error && archives.length > 0 && (
+        <section className="revision-archive-list" aria-label="Daftar arsip revisi">
+          {archives.map((archive) => {
+            const snapshot = archive.snapshot
+            const rawPhotos = Array.isArray(snapshot.photo_urls) ? snapshot.photo_urls : snapshot.photo_url ? [snapshot.photo_url] : []
+            const photos = rawPhotos.filter((path): path is string => typeof path === 'string' && path.length > 0)
+            const letterPath = typeof snapshot.letter_path === 'string' ? snapshot.letter_path : null
+            return (
+              <article className="panel revision-archive-card" key={archive.id}>
+                <header>
+                  <div><strong>{kindLabels[archive.submission_kind]} · Versi {archive.version_number}</strong><small>Diarsipkan {new Date(archive.archived_at).toLocaleString('id-ID')}</small></div>
+                  <button className="button button-danger" type="button" onClick={() => { void onDeleteHistory('revision_archive', [String(archive.id)]) }}><Trash2 size={15} />Hapus arsip</button>
+                </header>
+                <p className="revision-archive-id">ID pengajuan: {archive.submission_id}</p>
+                {letterPath && <button className="button button-quiet" type="button" onClick={() => onReadPdf(letterPath, `Surat booking versi ${archive.version_number}.pdf`)}><FileText size={15} />Buka surat lama</button>}
+                {photos.length > 0 && <div className="revision-archive-attachments">{photos.map((path, index) => <button className="button button-quiet" type="button" key={path} onClick={() => onReadPhoto(path, `Foto lama versi ${archive.version_number} · ${index + 1}`)}><ImagePlus size={15} />Foto lama {index + 1}</button>)}</div>}
+                {!letterPath && photos.length === 0 && <p className="revision-archive-no-attachments">Tidak ada lampiran pada versi ini.</p>}
+                <details className="revision-archive-details"><summary>Lihat data versi sebelumnya</summary><pre>{JSON.stringify(snapshot, null, 2)}</pre></details>
+              </article>
+            )
+          })}
+        </section>
+      )}
     </div>
   )
 }
@@ -1909,6 +2837,8 @@ function DashboardView({
   bookings,
   rooms,
   accounts,
+  inventoryItems,
+  procurementRequests,
   now,
   pendingTickets,
   pendingBookings,
@@ -1919,6 +2849,8 @@ function DashboardView({
   bookings: Booking[]
   rooms: Room[]
   accounts: ManagedAccount[]
+  inventoryItems: InventoryItem[]
+  procurementRequests: ProcurementRequest[]
   now: number
   pendingTickets: number
   pendingBookings: number
@@ -1944,12 +2876,14 @@ function DashboardView({
         <span className="role-chip"><ShieldCheck size={15} />{roleLabel(role)}</span>
       </section>
 
+      {role === 'kepsek' && procurementRequests.some((request) => request.status === 'menunggu_kepsek') && <div className="notice-card" role="status"><ClipboardCheck size={18} /><p>Ada {procurementRequests.filter((request) => request.status === 'menunggu_kepsek').length} rekomendasi pengadaan dari Wakasek Sarpras yang menunggu tinjauan.</p><button className="button button-quiet" onClick={() => onNavigate('reviews')}>Tinjau sekarang</button></div>}
+      {role === 'kepsek' && <section className="panel review-section"><div className="panel-heading"><div><h3>Ringkasan stok yang perlu ditinjau</h3><p>Barang yang tersedia sudah mencapai atau berada di bawah batas minimum.</p></div><button className="button button-quiet" onClick={() => onNavigate('dataset')}>Buka dataset</button></div>{inventoryItems.filter((item) => item.minimumStock > 0 && item.currentQuantity !== null && item.currentQuantity <= item.minimumStock).length === 0 ? <p className="dataset-empty">Belum ada barang di bawah batas stok minimum.</p> : <div className="review-list">{inventoryItems.filter((item) => item.minimumStock > 0 && item.currentQuantity !== null && item.currentQuantity <= item.minimumStock).map((item) => { const room = rooms.find((row) => row.id === item.roomId); const pending = procurementRequests.some((request) => request.itemId === item.id && ['menunggu_kepsek', 'disetujui'].includes(request.status)); return <article className="review-item" key={item.id}><div className="review-item-copy"><h4>{item.name} · {room?.name ?? 'Ruangan'}</h4><p>Tersedia {item.currentQuantity}, batas minimum {item.minimumStock}. Rusak {item.activeDamagedQuantity}, dipinjam {item.activeLoanedQuantity}.</p></div><span className={pending ? 'status status-muted' : 'status status-warning'}>{pending ? 'Usulan pengadaan sudah ada' : 'Perlu ditinjau'}</span></article>})}</div>}</section>}
       <section className="metric-grid" aria-label="Ringkasan aktivitas">
         <MetricCard label="Laporan kerusakan" value={visibleTickets.length} detail="Data Supabase sesuai hak akses" icon={ClipboardList} />
         <MetricCard label="Booking ruangan" value={bookings.length} detail="Permintaan pada role ini" icon={CalendarDays} />
         <MetricCard label="Ruangan bisa diajukan" value={availableRoomCount} detail="Berdasarkan status data awal" icon={Building2} />
         {role === 'sarpras' && <MetricCard label="Menunggu tinjauan" value={pendingTickets + pendingBookings} detail="Laporan dan booking" icon={Clock3} />}
-        {role === 'kepsek' && <MetricCard label="Menunggu keputusan" value={pendingTickets + pendingBookings} detail="Usulan dari Wakasek Sarpras" icon={BookOpenCheck} />}
+        {role === 'kepsek' && <MetricCard label="Menunggu keputusan" value={pendingTickets + pendingBookings + procurementRequests.filter((request) => request.status === 'menunggu_kepsek').length} detail="Laporan, booking, dan pengadaan" icon={BookOpenCheck} />}
         {role === 'admin' && <MetricCard label="Data ruangan" value={rooms.length} detail="Termasuk ruangan tentatif" icon={Building2} />}
         {role === 'admin' && <MetricCard label="Profil pengguna" value={accounts.length} detail="Termasuk yang menunggu persetujuan" icon={Users} />}
       </section>
@@ -2076,20 +3010,31 @@ function TicketsView({
   role,
   requesterId,
   tickets,
+  audit,
+  onArchive,
   onNavigate,
   onDeleteTickets,
   onOpenPhoto,
   onReadReport,
+  onStartRevision,
+  onDeclineRevision,
 }: {
   role: Role
   requesterId: string
   tickets: Ticket[]
+  audit: TicketAuditEntry[]
+  onArchive: (id: string, archive: boolean) => Promise<void>
   onNavigate: (view: View) => void
-  onDeleteTickets: (ids: string[]) => Promise<boolean>
-  onOpenPhoto: (name: string, url: string) => void
+  onDeleteTickets: (ids: string[], reason: string, confirmation: string) => Promise<boolean>
+  onOpenPhoto: (name: string, photos: DamagePhoto[], index?: number) => void
   onReadReport: (path: string | null, name: string) => void
+  onStartRevision: (ticket: Ticket) => void
+  onDeclineRevision: (ticket: Ticket) => void
 }) {
-  const shown = role === 'guru' ? tickets.filter((ticket) => ticket.requesterId === requesterId) : tickets
+  const dialogs = useAppDialogs()
+  const [archiveFilter, setArchiveFilter] = useState<'active' | 'archived'>('active')
+  const roleTickets = role === 'guru' ? tickets.filter((ticket) => ticket.requesterId === requesterId) : tickets
+  const shown = roleTickets.filter((ticket) => ticket.isArchived === (archiveFilter === 'archived'))
   const isAdmin = role === 'admin'
   const exportColumns = ['Nomor', 'Judul', 'Kategori', 'Fasilitas', 'Jumlah rusak', 'Ruangan/lokasi', 'Tingkat kerusakan', 'Deskripsi', 'Pengaju', 'Tanggal', 'Status']
   const exportRows = shown.map((ticket) => [
@@ -2117,10 +3062,13 @@ function TicketsView({
 
   async function deleteSelectedTickets() {
     if (visibleSelectedTicketIds.length === 0 || deletingTickets) return
-    if (!window.confirm(`Hapus ${visibleSelectedTicketIds.length} laporan kerusakan yang dipilih? Tindakan ini tidak dapat dibatalkan.`)) return
+    const reason = await dialogs.prompt({ title: 'Hapus laporan permanen', message: 'Tuliskan alasan penghapusan permanen.', inputLabel: 'Alasan, minimal 5 karakter', minLength: 5, minLengthMessage: 'Penghapusan belum dapat dilanjutkan. Alasan harus berisi minimal 5 karakter.' })
+    if (!reason) return
+    const confirmation = await dialogs.prompt({ title: 'Konfirmasi penghapusan', message: 'Tindakan ini tidak dapat dibatalkan. Ketik HAPUS untuk melanjutkan.', inputLabel: 'Ketik HAPUS', matchValue: 'HAPUS', matchLabel: 'Teks konfirmasi harus sama persis dengan HAPUS.' })
+    if (!confirmation) return
     setDeletingTickets(true)
     try {
-      const deleted = await onDeleteTickets(visibleSelectedTicketIds)
+      const deleted = await onDeleteTickets(visibleSelectedTicketIds, reason.trim(), 'DELETE')
       if (deleted) setSelectedTicketIds((current) => current.filter((id) => !visibleSelectedTicketIds.includes(id)))
     } finally {
       setDeletingTickets(false)
@@ -2134,7 +3082,11 @@ function TicketsView({
         description="Catat kerusakan fasilitas dan ikuti tahap pemeriksaannya sampai selesai."
         action={<div className="page-intro-actions"><ReportExportActions title="Laporan kerusakan" filename={`laporan-kerusakan-${todayLocal()}.xlsx`} columns={exportColumns} rows={exportRows} />{role === 'guru' && <button className="button button-primary" onClick={() => onNavigate('new-ticket')}><Plus size={16} />Buat laporan</button>}</div>}
       />
-      {isAdmin && shown.length > 0 && <div className="ticket-bulk-actions">
+
+      {(isAdmin || role === 'sarpras') && <div className="ticket-bulk-actions">
+        <label className="field"><span>Tampilan laporan</span><select value={archiveFilter} onChange={(event) => { setArchiveFilter(event.target.value as 'active' | 'archived'); setSelectedTicketIds([]) }}><option value="active">Aktif</option><option value="archived">Diarsipkan</option></select></label>
+      </div>}
+      {isAdmin && archiveFilter === 'archived' && shown.length > 0 && <div className="ticket-bulk-actions">
         <label className="booking-select-control"><input type="checkbox" checked={allTicketsSelected} onChange={toggleAllTicketSelection} aria-label="Pilih semua laporan kerusakan" /><span>Pilih semua laporan</span></label>
         <button className="button button-danger" onClick={deleteSelectedTickets} disabled={visibleSelectedTicketIds.length === 0 || deletingTickets}><Trash2 size={15} />{deletingTickets ? 'Menghapus…' : `Hapus terpilih${visibleSelectedTicketIds.length > 0 ? ` (${visibleSelectedTicketIds.length})` : ''}`}</button>
       </div>}
@@ -2151,9 +3103,9 @@ function TicketsView({
                   <p>{ticket.equipment} · Jumlah rusak: {ticket.damagedQuantity ?? '–'} · {ticket.roomName ?? ticket.location}</p>
 
                   <p className="ticket-description">{ticket.description}</p>
-                  <div className="ticket-meta"><span>{ticket.category}</span>{ticket.damageSeverity && <span>Tingkat kerusakan: {DAMAGE_SEVERITY_LABELS[ticket.damageSeverity]}</span>}<span>{formatShortDate(ticket.createdAt)}</span>{ticket.photoName && <span className="photo-label"><ImagePlus size={13} /> Foto terlampir</span>}</div>
-                  {(ticket.photoData || ticket.status === 'ditolak') && <div className={`ticket-evidence-row${ticket.photoData ? '' : ' ticket-evidence-row-no-photo'}`}>
-                    {ticket.photoData && <figure className="ticket-photo-frame"><button className="ticket-photo-button" onClick={() => onOpenPhoto(ticket.equipment, ticket.photoData!)} aria-label={`Buka foto kerusakan ${ticket.equipment} dalam ukuran penuh`}><Image className="ticket-photo" src={ticket.photoData} alt={`Dokumentasi ${ticket.equipment}`} width={480} height={320} unoptimized /></button><figcaption className="ticket-photo-caption"><ImagePlus size={14} aria-hidden="true" />Foto bukti kerusakan <span>· Pilih untuk melihat ukuran penuh</span></figcaption></figure>}
+                  <div className="ticket-meta"><span>{ticket.category}</span>{ticket.damageSeverity && <span>Tingkat kerusakan: {DAMAGE_SEVERITY_LABELS[ticket.damageSeverity]}</span>}<span>{formatShortDate(ticket.createdAt)}</span>{ticket.photos.length > 0 && <span className="photo-label"><ImagePlus size={13} /> {ticket.photos.length} foto terlampir</span>}</div>
+                  {(ticket.photos.length > 0 || ticket.status === 'ditolak') && <div className={`ticket-evidence-row${ticket.photos.length > 0 ? '' : ' ticket-evidence-row-no-photo'}`}>
+                    {ticket.photos.length > 0 && <figure className="ticket-photo-frame"><div className="ticket-photo-grid">{ticket.photos.map((photo, index) => <button className="ticket-photo-button" key={photo.path} onClick={() => onOpenPhoto(ticket.equipment, ticket.photos, index)} aria-label={`Buka foto ${index + 1} dari ${ticket.photos.length} untuk ${ticket.equipment}`}><Image className="ticket-photo" src={photo.url} alt={`Bukti ${ticket.equipment}, foto ${index + 1}`} width={480} height={320} unoptimized /></button>)}</div><figcaption className="ticket-photo-caption"><ImagePlus size={14} aria-hidden="true" />{ticket.photos.length} foto bukti kerusakan <span>· Pilih untuk memperbesar</span></figcaption></figure>}
                     {ticket.status === 'ditolak' && <div className="ticket-rejection-panel"><span className="ticket-rejection-label">Alasan penolakan</span><strong>Ditolak pada tahap {TICKET_LABELS[ticket.rejectionStage && ticket.rejectionStage !== 'ditolak' ? ticket.rejectionStage : 'menunggu_kepsek']}.</strong><p>{ticket.rejectionNote || 'Alasan belum dicatat.'}</p></div>}
                   </div>}
                   {ticket.sarprasReportPath && <button className="text-button report-link" onClick={() => onReadReport(ticket.sarprasReportPath ?? null, `Laporan Sarpras ${ticket.number}.pdf`)}><FileText size={14} />Baca laporan rekomendasi PDF</button>}
@@ -2161,6 +3113,12 @@ function TicketsView({
                 </div>
                 <div className="ticket-card-side">
                   <div className="ticket-requester"><span>Pengaju</span><strong>{ticket.requesterName}</strong></div>
+                  {role === 'guru' && ticket.requesterId === requesterId && <RevisionChoices
+                    createdAt={ticket.createdAt} declinedAt={ticket.revisionDeclinedAt} eligible={ticket.status === 'ditolak' && !ticket.isArchived}
+                    onRevise={() => onStartRevision(ticket)} onDecline={() => onDeclineRevision(ticket)}
+                  />}
+                  {(role === 'admin' || role === 'sarpras') && ['selesai', 'ditolak'].includes(ticket.status) && <button className="button button-quiet" onClick={() => onArchive(ticket.id, !ticket.isArchived)}>{ticket.isArchived ? 'Pulihkan arsip' : 'Arsipkan laporan'}</button>}
+                  {audit.some((entry) => entry.ticket_id === ticket.id) && <details className="ticket-audit"><summary>Riwayat tindakan</summary><ol>{audit.filter((entry) => entry.ticket_id === ticket.id).map((entry) => <li key={entry.id}><strong>{entry.action === 'status_changed' ? 'Status berubah' : entry.action === 'archived' ? 'Diarsipkan' : entry.action === 'restored' ? 'Dipulihkan' : entry.action === 'deleted' ? 'Dihapus permanen' : entry.action === 'created' ? 'Laporan dibuat' : 'Diperbarui'}</strong><span>{new Date(entry.occurred_at).toLocaleString('id-ID')} · {entry.actor_role ?? 'Akun dihapus'}</span>{entry.reason && <p>{entry.reason}</p>}</li>)}</ol></details>}
                 </div>
               </article>
             )
@@ -2200,24 +3158,25 @@ function NewTicketView({
   inventoryItems,
   photo,
   onPhotoChange,
+  onRemovePhoto,
   onSubmit,
 }: {
   rooms: Room[]
   inventoryItems: InventoryItem[]
-  photo: { name: string; data: string } | null
+  photo: PhotoSelection[]
   onPhotoChange: (event: ChangeEvent<HTMLInputElement>) => void
+  onRemovePhoto: (index: number) => void
   onSubmit: (event: FormEvent<HTMLFormElement>) => void
 }) {
-  const [selectedRoomId, setSelectedRoomId] = useState(rooms[0]?.id ?? '')
+  const availableRooms = rooms.filter((room) => !room.isArchived && room.status === 'tersedia')
+  const [selectedRoomId, setSelectedRoomId] = useState(availableRooms[0]?.id ?? '')
   const [selectedInventoryItemId, setSelectedInventoryItemId] = useState('')
   const [damagedQuantity, setDamagedQuantity] = useState('1')
-  const activeRoomId = rooms.some((room) => room.id === selectedRoomId) ? selectedRoomId : rooms[0]?.id ?? ''
+  const activeRoomId = availableRooms.some((room) => room.id === selectedRoomId) ? selectedRoomId : availableRooms[0]?.id ?? ''
   const roomItems = inventoryItems.filter((item) => item.roomId === activeRoomId && item.isActive)
   const selectedItem = roomItems.find((item) => item.id === selectedInventoryItemId)
   const isOther = selectedInventoryItemId === 'other'
-  const availableQuantity = selectedItem?.quantity === null || !selectedItem
-    ? 0
-    : Math.max(0, selectedItem.quantity - selectedItem.activeDamagedQuantity)
+  const availableQuantity = selectedItem?.currentQuantity ?? 0
 
 
   return (
@@ -2232,8 +3191,8 @@ function NewTicketView({
               setSelectedInventoryItemId('')
               setDamagedQuantity('1')
             }} required>
-              <option value="" disabled>Pilih ruangan</option>
-              {rooms.filter((room) => !room.isArchived).map((room) => <option value={room.id} key={room.id}>{room.name}</option>)}
+              <option value="" disabled>{availableRooms.length > 0 ? 'Pilih ruangan' : 'Belum ada ruangan tersedia'}</option>
+              {availableRooms.map((room) => <option value={room.id} key={room.id}>{room.name}</option>)}
             </select>
           </label>
           <label className="field field-full">
@@ -2244,7 +3203,7 @@ function NewTicketView({
             }} required>
               <option value="" disabled>Pilih barang dari dataset</option>
               {roomItems.map((item) => {
-                const available = item.quantity === null ? 0 : Math.max(0, item.quantity - item.activeDamagedQuantity)
+                const available = item.currentQuantity ?? 0
                 return <option value={item.id} key={item.id} disabled={available === 0}>
                   {item.name} · tersedia {available}
                 </option>
@@ -2272,20 +3231,47 @@ function NewTicketView({
             <textarea name="description" rows={5} placeholder="Jelaskan kondisi dan kapan masalah mulai terlihat." required />
           </label>
           <label className="field field-full">
-            <span>Foto dokumentasi <small>Opsional, maksimal 3 MB</small></span>
+            <span>Foto dokumentasi <b>*</b><small>Wajib minimal 1 foto, maksimal 3 MB per foto</small></span>
             <span className="upload-control">
               <ImagePlus size={18} />
-              <span>{photo ? photo.name : 'Pilih foto kerusakan'}</span>
-              <input type="file" accept="image/*" onChange={onPhotoChange} />
+              <span>{photo.length > 0 ? `${photo.length} foto dipilih` : 'Pilih foto kerusakan'}</span>
+              <input type="file" accept="image/*" multiple onChange={onPhotoChange} />
             </span>
           </label>
-          {photo && <Image className="form-photo-preview" src={photo.data} alt="Pratinjau dokumentasi kerusakan" width={220} height={150} unoptimized />}
+          {photo.length > 0 && <div className="photo-selection-grid">{photo.map((item, index) => <figure className="photo-selection-item" key={`${item.name}-${index}`}>
+            <Image src={item.data} alt={`Pratinjau ${item.name}`} width={240} height={160} unoptimized />
+            <figcaption><span>{item.name}</span><button type="button" className="table-action table-action-danger" onClick={() => onRemovePhoto(index)} aria-label={`Hapus foto ${item.name}`}>Hapus</button></figcaption>
+          </figure>)}</div>}
         </div>
         <div className="form-note"><CircleHelp size={16} />Laporan akan diteruskan kepada Wakasek Sarpras untuk diverifikasi.</div>
-        <div className="form-footer"><span>Kolom bertanda * wajib diisi.</span><button className="button button-primary" type="submit"><FilePlus2 size={16} />Kirim laporan</button></div>
+        <div className="form-footer"><span>{availableRooms.length > 0 ? 'Kolom bertanda * wajib diisi.' : 'Laporan belum dapat dibuat karena belum ada ruangan yang dikonfirmasi tersedia.'}</span><button className="button button-primary" type="submit" disabled={availableRooms.length === 0}><FilePlus2 size={16} />Kirim laporan</button></div>
       </form>
     </div>
   )
+}
+
+function roomFloorplanFloor(roomName: string, location = '', storedFloor?: 1 | 2 | 3 | null): 1 | 2 | 3 | null {
+  if (storedFloor) return storedFloor
+  const floor = location.match(/(?:lantai|lt\.?)\s*([123])\b/i)?.[1]
+  if (floor) return Number(floor) as 1 | 2 | 3
+  const name = roomName.toLowerCase()
+  if (/aula|sport hall|perpustakaan/.test(name)) return 1
+  if (/bahasa|komputer|\bipa\b/.test(name)) return 3
+  return null
+}
+
+function roomFloorplanPosition(roomName: string, storedPosition?: 1 | 2 | 3 | null): 1 | 2 | 3 | null {
+  if (storedPosition) return storedPosition
+  const name = roomName.toLowerCase()
+  if (/aula|bahasa/.test(name)) return 1
+  if (/sport hall|komputer/.test(name)) return 2
+  if (/perpustakaan|\bipa\b/.test(name)) return 3
+  return null
+}
+
+function roomLocationForFloor(location: string, floor: 1 | 2 | 3): string {
+  const building = location.replace(/(?:[,;]\s*|\s+)?(?:lantai|lt\.?)\s*[123]\b/ig, '').replace(/[,;]\s*$/, '').trim()
+  return [building, `Lantai ${floor}`].filter(Boolean).join(', ')
 }
 
 function BookingView({
@@ -2314,8 +3300,11 @@ function BookingView({
   onSubmit,
   onCancel,
   onDeleteBookings,
+  onArchiveHistory,
   onReadLetter,
   onReadReport,
+  onStartRevision,
+  onDeclineRevision,
 }: {
   role: Role
   requesterId: string
@@ -2329,7 +3318,7 @@ function BookingView({
   bookingLetter: File | null
   bookingSubmitting: boolean
   now: number
-  slotRows: { start: string; end: string; blocked: boolean; manualOccupancy: boolean }[]
+  slotRows: { start: string; end: string; blocked: boolean; manualOccupancy: boolean; approvedBooking: boolean }[]
   activeRoom: Room | undefined
   bookableRooms: Room[]
   onDateChange: (value: string) => void
@@ -2341,14 +3330,85 @@ function BookingView({
   onSubmit: (event: FormEvent<HTMLFormElement>) => void
   onCancel: (id: string) => void
   onDeleteBookings: (ids: string[]) => Promise<boolean>
+  onArchiveHistory: (kind: Exclude<ManagedHistoryKind, 'revision_archive'>, id: string, archive: boolean) => Promise<void>
   onReadLetter: (booking: Booking) => void
   onReadReport: (path: string | null, name: string) => void
+  onStartRevision: (booking: Booking) => void
+  onDeclineRevision: (booking: Booking) => void
 }) {
+  const dialogs = useAppDialogs()
   const canRequest = role === 'guru'
   const isAdmin = role === 'admin'
   const [selectedBookingIds, setSelectedBookingIds] = useState<string[]>([])
   const [deletingBookings, setDeletingBookings] = useState(false)
+  const [showArchivedHistory, setShowArchivedHistory] = useState(false)
+  const [slotSelectionAnchor, setSlotSelectionAnchor] = useState<string | null>(null)
+  const [selectedSlotRange, setSelectedSlotRange] = useState<{ start: string; end: string } | null>(null)
+  const [slotSelectionPrevious, setSlotSelectionPrevious] = useState<{ start: string; end: string } | null>(null)
+  const [slotSelectionError, setSlotSelectionError] = useState('')
+  const activeRoomFloor = activeRoom ? roomFloorplanFloor(activeRoom.name, activeRoom.location, activeRoom.floorplanFloor) : null
+  const [selectedFloor, setSelectedFloor] = useState<1 | 2 | 3>(activeRoomFloor ?? 1)
+
+  useEffect(() => {
+    if (activeRoomFloor) setSelectedFloor(activeRoomFloor)
+  }, [activeRoom?.id, activeRoomFloor])
+
+  useEffect(() => {
+    setSlotSelectionAnchor(null)
+    setSelectedSlotRange(null)
+    setSlotSelectionPrevious(null)
+    setSlotSelectionError('')
+  }, [bookingDate, bookingRoom])
+
+  function selectScheduleSlot(slot: { start: string; end: string }) {
+    setSlotSelectionError('')
+    const isSelected = Boolean(selectedSlotRange
+      && slot.start >= selectedSlotRange.start && slot.end <= selectedSlotRange.end)
+    if (isSelected) {
+      setSlotSelectionAnchor(null)
+      setSelectedSlotRange(null)
+      if (slotSelectionPrevious) {
+        onStartChange(slotSelectionPrevious.start)
+        onEndChange(slotSelectionPrevious.end)
+      }
+      setSlotSelectionPrevious(null)
+      return
+    }
+
+    if (!slotSelectionAnchor) {
+      setSlotSelectionPrevious({ start: bookingStart, end: bookingEnd })
+      setSlotSelectionAnchor(slot.start)
+      setSelectedSlotRange({ start: slot.start, end: slot.end })
+      onStartChange(slot.start)
+      onEndChange(slot.end)
+      return
+    }
+
+    const anchorSlot = slotRows.find((row) => row.start === slotSelectionAnchor)
+    if (!anchorSlot) {
+      setSlotSelectionPrevious({ start: bookingStart, end: bookingEnd })
+      setSlotSelectionAnchor(slot.start)
+      setSelectedSlotRange({ start: slot.start, end: slot.end })
+      onStartChange(slot.start)
+      onEndChange(slot.end)
+      return
+    }
+
+    const start = slot.start < slotSelectionAnchor ? slot.start : slotSelectionAnchor
+    const end = slot.end > anchorSlot.end ? slot.end : anchorSlot.end
+    const crossesBlockedSlot = slotRows.some((row) => row.blocked && overlaps(start, end, row.start, row.end))
+    if (crossesBlockedSlot) {
+      setSlotSelectionError('Rentang pilihan melewati jadwal yang sudah terisi. Pilih rentang lain.')
+      return
+    }
+
+    setSlotSelectionAnchor(null)
+    setSelectedSlotRange({ start, end })
+    onStartChange(start)
+    onEndChange(end)
+  }
   const userBookings = (canRequest ? bookings.filter((booking) => booking.requesterId === requesterId) : bookings)
+    .filter((booking) => canRequest || Boolean(booking.isArchived) === showArchivedHistory)
     .sort((a, b) => a.date.localeCompare(b.date) || a.start.localeCompare(b.start))
   const exportableBookings = userBookings.filter((booking) => booking.createdAt)
   const exportColumns = ['Ruangan', 'Lokasi', 'Pengaju', 'Tanggal', 'Mulai', 'Selesai', 'Kapasitas', 'Keperluan', 'Nama surat', 'Status', 'Catatan penolakan']
@@ -2378,6 +3438,25 @@ function BookingView({
   const manualOccupancyConflict = Boolean(activeRoom && roomOccupancyOverlaps(activeRoom, bookingDate, bookingStart, bookingEnd))
   const selectedTimePassed = now > 0 && bookingDate === todayLocal() &&
     new Date(`${bookingDate}T${bookingStart}:00`).getTime() <= now
+  const floorplanFloor = selectedFloor
+  const roomsOnFloor = rooms
+    .filter((room) => !room.isArchived && room.status === 'tersedia'
+      && roomFloorplanFloor(room.name, room.location, room.floorplanFloor) === floorplanFloor)
+  const floorplanSlots = floorplanFloor === 1 ? [
+    { key: 'position-1', position: 1, style: { left: '21.2%', top: '9.1%', width: '30.3%', height: '82.9%' } },
+    { key: 'position-2', position: 2, style: { left: '55%', top: '9.1%', width: '13.3%', height: '82.9%' } },
+    { key: 'position-3', position: 3, style: { left: '71.7%', top: '9.1%', width: '21.1%', height: '82.9%' } },
+  ] : [
+    { key: 'position-1', position: 1, style: { left: '7.25%', top: '13.4%', width: '28.2%', height: '74.6%' } },
+    { key: 'position-2', position: 2, style: { left: '38.85%', top: '13.4%', width: '22.45%', height: '74.6%' } },
+    { key: 'position-3', position: 3, style: { left: '64.7%', top: '13.4%', width: '28.2%', height: '74.6%' } },
+  ]
+  const floorplanAreas = floorplanSlots.map((slot) => ({
+    ...slot,
+    room: roomsOnFloor.find((candidate) => roomFloorplanPosition(candidate.name, candidate.floorplanPosition) === slot.position) ?? null,
+  }))
+  const assignedRoomIds = new Set(floorplanAreas.flatMap((area) => area.room ? [area.room.id] : []))
+  const unmappedFloorplanRooms = roomsOnFloor.filter((room) => !assignedRoomIds.has(room.id))
   const allBookingsSelected = userBookings.length > 0 && userBookings.every((booking) => selectedBookingIds.includes(booking.id))
   const visibleSelectedBookingIds = selectedBookingIds.filter((id) => userBookings.some((booking) => booking.id === id))
 
@@ -2395,7 +3474,7 @@ function BookingView({
 
   async function deleteSelectedBookings() {
     if (visibleSelectedBookingIds.length === 0 || deletingBookings) return
-    const confirmed = window.confirm(`Hapus ${visibleSelectedBookingIds.length} riwayat booking yang dipilih? Tindakan ini tidak dapat dibatalkan.`)
+    const confirmed = await dialogs.confirm(`Hapus ${visibleSelectedBookingIds.length} riwayat booking yang dipilih? Tindakan ini tidak dapat dibatalkan.`)
     if (!confirmed) return
     setDeletingBookings(true)
     try {
@@ -2419,28 +3498,28 @@ function BookingView({
             <form className="booking-form" onSubmit={onSubmit}>
               <label className="field">
                 <span>Ruangan</span>
-                <select value={bookingRoom} onChange={(event) => onRoomChange(event.target.value)}>
+                <select value={bookingRoom} onChange={(event) => { setSlotSelectionAnchor(null); setSelectedSlotRange(null); setSlotSelectionPrevious(null); onRoomChange(event.target.value) }}>
                   {bookableRooms.map((room) => <option value={room.id} key={room.id}>{room.name}</option>)}
                   {bookableRooms.length === 0 && <option value="">Belum ada ruangan tersedia</option>}
                 </select>
               </label>
               <label className="field">
                 <span>Tanggal penggunaan</span>
-                <input type="date" value={bookingDate} min={todayLocal()} onChange={(event) => onDateChange(event.target.value)} required />
+                <input type="date" value={bookingDate} min={todayLocal()} onChange={(event) => { setSlotSelectionAnchor(null); setSelectedSlotRange(null); setSlotSelectionPrevious(null); onDateChange(event.target.value) }} required />
               </label>
               <div className="field-row">
                 <label className="field">
                   <span>Mulai</span>
-                  <input type="time" name="start" value={bookingStart} step={60} onChange={(event) => onStartChange(event.target.value)} required />
+                  <input type="time" name="start" value={bookingStart} step={60} onChange={(event) => { setSlotSelectionAnchor(null); setSelectedSlotRange(null); setSlotSelectionPrevious(null); onStartChange(event.target.value) }} required />
                 </label>
                 <label className="field">
                   <span>Selesai</span>
-                  <input type="time" name="end" value={bookingEnd} step={60} onChange={(event) => onEndChange(event.target.value)} required />
+                  <input type="time" name="end" value={bookingEnd} step={60} onChange={(event) => { setSlotSelectionAnchor(null); setSelectedSlotRange(null); setSlotSelectionPrevious(null); onEndChange(event.target.value) }} required />
                 </label>
               </div>
               <label className="field">
                 <span>Kapasitas yang dibutuhkan</span>
-                <input name="requestedCapacity" type="number" min="1" max={activeRoom?.capacity ?? undefined} value={bookingCapacity} onChange={(event) => onCapacityChange(event.target.value)} required />
+                <input name="requestedCapacity" type="number" min="1" value={bookingCapacity} onChange={(event) => onCapacityChange(event.target.value)} required />
                 <small>Kapasitas maksimal ruangan {activeRoom?.capacity ?? 0} orang.</small>
               </label>
               <label className="field">
@@ -2453,7 +3532,7 @@ function BookingView({
               </label>
               <div className="form-note"><ShieldCheck size={16} />Surat PDF disimpan privat di Supabase dan hanya dapat dibaca pengaju serta reviewer yang berwenang.</div>
               <div className="schedule-footnote">Satu ruangan hanya dapat dipakai satu booking pada satu waktu. Booking yang masih ditinjau juga menahan jadwal. Pilih waktu per menit, booking berikutnya bisa dimulai setelah booking sebelumnya selesai.</div>
-              <button className="button button-primary button-wide" type="submit" disabled={!activeRoom || activeRoom.status !== 'tersedia' || !capacityFits || selectedTimePassed || manualOccupancyConflict || Boolean(bookingConflict) || bookingSubmitting}><CalendarDays size={16} />{bookingSubmitting ? 'Menyimpan surat…' : 'Ajukan booking'}</button>
+              <button className="button button-primary button-wide" type="submit" disabled={!activeRoom || bookingSubmitting}><CalendarDays size={16} />{bookingSubmitting ? 'Menyimpan surat…' : 'Ajukan booking'}</button>
             </form>
           ) : (
             <div className="notice-card"><ShieldCheck size={19} /><p>Pengajuan booking dibuat oleh Guru atau Wali Kelas. Sebagai {roleLabel(role)}, kamu dapat meninjau jadwal dan melihat status permintaan.</p></div>
@@ -2464,7 +3543,27 @@ function BookingView({
           <div className="panel-heading">
             <div><h3>Ketersediaan jadwal</h3><p>{activeRoom?.name ?? 'Pilih ruangan'} · {formatDate(bookingDate)}</p></div>
           </div>
-          <div className="schedule-legend"><span><i className="legend-free" />Waktu kosong</span><span><i className="legend-busy" />Sudah dipesan</span></div>
+          {activeRoom && !activeRoomFloor && <p className="floorplan-unavailable">Denah untuk {activeRoom.name} belum tersedia.</p>}
+          {rooms.some((room) => roomFloorplanFloor(room.name, room.location, room.floorplanFloor)) && <section className="booking-floorplan" aria-label={`Denah lantai ${floorplanFloor}`}>
+            <div className="floorplan-heading">
+              <span>Denah lantai</span>
+              <div className="floorplan-controls" role="group" aria-label="Pilih lantai denah">
+                {[1, 2, 3].map((floor) => <button key={floor} type="button" className={`floorplan-floor-button${selectedFloor === floor ? ' floorplan-floor-button-active' : ''}`} aria-pressed={selectedFloor === floor} onClick={() => setSelectedFloor(floor as 1 | 2 | 3)}>Lantai {floor}</button>)}
+              </div>
+              <strong>{activeRoomFloor === floorplanFloor ? activeRoom?.name : 'Pilih ruangan'}</strong>
+            </div>
+            <div className={`floorplan-canvas floorplan-canvas-${floorplanFloor}`}>
+              <Image src={floorplanFloor === 1 ? '/denah/lantai-1.svg?rev=11' : floorplanFloor === 2 ? '/denah/lantai-2.svg?rev=12' : '/denah/lantai-3.svg?rev=11'} alt={`Denah lantai ${floorplanFloor} SMP Habibi Bina Cendikia`} fill sizes="(max-width: 800px) 100vw, 520px" unoptimized />
+              {floorplanAreas.map((area) => area.room && <button key={area.key} type="button" className={`floorplan-area floorplan-area-${area.key}${area.room.id === activeRoom?.id ? ' floorplan-area-selected' : ''}`} style={area.style} disabled={!canRequest} aria-pressed={area.room.id === activeRoom?.id} onClick={() => onRoomChange(area.room!.id)} aria-label={`${area.room.name}${area.room.id === activeRoom?.id ? ', ruangan terpilih' : ', pilih ruangan'}`}><span>{area.room.name}</span></button>)}
+            </div>
+            {unmappedFloorplanRooms.length > 0 && <div className="floorplan-unmapped">
+              <span>Ruangan lain di lantai {floorplanFloor}</span>
+              <div>{unmappedFloorplanRooms.map((room) => <button key={room.id} type="button" className={room.id === activeRoom?.id ? 'floorplan-unmapped-active' : ''} disabled={!canRequest} aria-pressed={room.id === activeRoom?.id} onClick={() => onRoomChange(room.id)}>{room.name}</button>)}</div>
+              <small>Posisi ruang baru belum ditandai pada denah.</small>
+            </div>}
+            {canRequest && <p className="floorplan-help">Pilih ruang pada denah atau daftar untuk mengganti ruangan booking.</p>}
+          </section>}
+          <div className="schedule-legend"><span><i className="legend-free" />Waktu kosong</span><span><i className="legend-busy" />Menunggu konfirmasi</span><span><i className="legend-approved" />Booking dikonfirmasi</span></div>
           {!dateIsValid(bookingDate) && <div className="inline-warning">Pilih tanggal booking yang valid.</div>}
           {selectedTimePassed && <div className="inline-warning">Jam mulai yang dipilih sudah lewat. Pilih jam berikutnya untuk hari ini atau pilih tanggal lain.</div>}
           {manualOccupancyConflict && activeRoom?.occupiedUntil && <div className="inline-warning">Waktu pilihan bertabrakan dengan pemakaian ruangan sampai {formatLocalDateTime(activeRoom.occupiedUntil)}.</div>}
@@ -2495,22 +3594,28 @@ function BookingView({
             {slotRows.map((slot) => {
               const slotPassed = now > 0 && bookingDate === todayLocal() &&
                 new Date(`${bookingDate}T${slot.end}:00`).getTime() <= now
-              return <div className={`slot ${slotPassed ? 'slot-past' : slot.blocked ? 'slot-busy' : 'slot-free'}`} key={slot.start}>
+              const selected = Boolean(selectedSlotRange && slot.start >= selectedSlotRange.start && slot.end <= selectedSlotRange.end)
+              const slotStateClass = slotPassed ? 'slot-past' : slot.manualOccupancy ? 'slot-busy' : slot.approvedBooking ? 'slot-approved' : slot.blocked ? 'slot-busy' : 'slot-free'
+              return <button type="button" className={`slot ${slotStateClass}${selected ? ' slot-selected' : ''}`} key={slot.start}
+                disabled={!canRequest || slotPassed || slot.blocked}
+                aria-pressed={selected}
+                onClick={() => selectScheduleSlot(slot)}>
                 <span>{slot.start}–{slot.end}</span>
-                <small>{slotPassed ? 'Waktu sudah lewat' : slot.manualOccupancy ? 'Pemakaian ruangan' : slot.blocked ? 'Sudah ada booking' : 'Waktu kosong'}</small>
-              </div>
+                <small>{slotPassed ? 'Waktu sudah lewat' : slot.manualOccupancy ? 'Pemakaian ruangan' : slot.approvedBooking ? 'Booking dikonfirmasi' : slot.blocked ? 'Menunggu konfirmasi' : selected ? 'Dipilih' : 'Waktu kosong'}</small>
+              </button>
             })}
           </div>
-          <div className="schedule-footnote">Setiap booking aktif mengunci seluruh jadwal ruangan pada jam yang dipilih. Booking berikutnya bisa dimulai setelah jadwal sebelumnya selesai. Pengajuan yang ditolak atau dibatalkan tidak lagi menahan jadwal.</div>
+          {slotSelectionError && <p className="inline-warning" role="alert">{slotSelectionError}</p>}
+          <div className="schedule-footnote">Pilih satu slot kosong sebagai awal, lalu slot kosong lain sebagai batas akhir. Semua slot kosong di antaranya ikut masuk ke rentang booking.</div>
         </section>
       </div>
 
       <section className="panel booking-history-panel">
-        <div className="panel-heading"><div><h3>{canRequest ? 'Pengajuan saya' : 'Daftar pengajuan booking'}</h3><p>Status rekomendasi, persetujuan, dan dokumen booking</p></div><div className="booking-history-actions"><ReportExportActions title="Booking ruangan" filename={`booking-ruangan-${todayLocal()}.xlsx`} columns={exportColumns} rows={exportRows} />{isAdmin && userBookings.length > 0 && <button className="button button-danger" onClick={deleteSelectedBookings} disabled={visibleSelectedBookingIds.length === 0 || deletingBookings}><Trash2 size={15} />{deletingBookings ? 'Menghapus…' : `Hapus terpilih${visibleSelectedBookingIds.length > 0 ? ` (${visibleSelectedBookingIds.length})` : ''}`}</button>}</div></div>
+        <div className="panel-heading"><div><h3>{canRequest ? 'Pengajuan saya' : showArchivedHistory ? 'Arsip booking' : 'Daftar pengajuan booking'}</h3><p>Status rekomendasi, persetujuan, dan dokumen booking</p></div><div className="booking-history-actions">{!canRequest && <button className="button button-quiet" type="button" onClick={() => { setShowArchivedHistory((value) => !value); setSelectedBookingIds([]) }}>{showArchivedHistory ? 'Lihat riwayat aktif' : 'Lihat arsip'}</button>}<ReportExportActions title="Booking ruangan" filename={`booking-ruangan-${todayLocal()}.xlsx`} columns={exportColumns} rows={exportRows} />{isAdmin && showArchivedHistory && userBookings.length > 0 && <button className="button button-danger" onClick={deleteSelectedBookings} disabled={visibleSelectedBookingIds.length === 0 || deletingBookings}><Trash2 size={15} />{deletingBookings ? 'Menghapus…' : `Hapus terpilih${visibleSelectedBookingIds.length > 0 ? ` (${visibleSelectedBookingIds.length})` : ''}`}</button>}</div></div>
         {userBookings.length === 0 ? (
           <EmptyState icon={CalendarDays} title="Belum ada pengajuan booking" description="Permintaan booking akan muncul setelah diajukan." />
         ) : (
-          <div className="table-wrap"><table><thead><tr><th>Ruangan</th><th>Pengaju</th><th>Tanggal</th><th>Waktu</th><th>Keperluan</th><th>Status</th>{isAdmin && <th><label className="booking-select-control"><input type="checkbox" checked={allBookingsSelected} onChange={toggleAllBookingSelection} aria-label="Pilih semua pengajuan booking" /><span>Pilih</span></label></th>}<th>PDF</th>{canRequest && <th></th>}</tr></thead>
+          <div className="table-wrap"><table><thead><tr><th>Ruangan</th><th>Pengaju</th><th>Tanggal</th><th>Waktu</th><th>Keperluan</th><th>Status</th>{isAdmin && showArchivedHistory && <th><label className="booking-select-control"><input type="checkbox" checked={allBookingsSelected} onChange={toggleAllBookingSelection} aria-label="Pilih semua booking arsip" /><span>Pilih</span></label></th>}<th>PDF</th>{canRequest && <><th>Revisi</th><th>Aksi</th></>}{!canRequest && (role === 'sarpras' || (isAdmin && showArchivedHistory)) && <th>Kelola</th>}</tr></thead>
             <tbody>{userBookings.map((booking) => {
               const room = rooms.find((item) => item.id === booking.roomId)
               return <tr key={booking.id}>
@@ -2519,10 +3624,13 @@ function BookingView({
                 <td>{formatDate(booking.date)}</td>
                 <td>{booking.start}–{booking.end}</td>
                 <td>{booking.purpose}<small>{booking.requestedCapacity} orang · {booking.letterName ?? 'Surat belum dilampirkan'}</small></td>
-                <td><span className={statusClass(booking.status)}>{BOOKING_LABELS[booking.status]}</span>{booking.status === 'menunggu_kepsek' && <small className="recommendation-status">Direkomendasikan Sarana Prasarana</small>}{booking.status === 'ditolak' && booking.rejectionNote && <small className="rejection-note">Ditolak pada tahap {booking.rejectionStage ? BOOKING_LABELS[booking.rejectionStage] : 'persetujuan Kepala Sekolah'}: {booking.rejectionNote}</small>}</td>
-                {isAdmin && <td className="booking-select-cell"><label><input type="checkbox" checked={selectedBookingIds.includes(booking.id)} onChange={() => toggleBookingSelection(booking.id)} aria-label={`Pilih booking ${booking.requester}, ${formatDate(booking.date)} pukul ${booking.start}`} /></label></td>}
+                <td><span className={statusClass(booking.status)}>{booking.isArchived ? 'Diarsipkan' : BOOKING_LABELS[booking.status]}</span>{booking.archiveReason && <small>Alasan arsip: {booking.archiveReason}</small>}{booking.status === 'menunggu_kepsek' && <small className="recommendation-status">Direkomendasikan Sarana Prasarana</small>}{booking.status === 'ditolak' && booking.rejectionNote && <small className="rejection-note">Ditolak pada tahap {booking.rejectionStage ? BOOKING_LABELS[booking.rejectionStage] : 'persetujuan Kepala Sekolah'}: {booking.rejectionNote}</small>}</td>
+                {isAdmin && showArchivedHistory && <td className="booking-select-cell"><label><input type="checkbox" checked={selectedBookingIds.includes(booking.id)} onChange={() => toggleBookingSelection(booking.id)} aria-label={`Pilih booking arsip ${booking.requester}, ${formatDate(booking.date)} pukul ${booking.start}`} /></label></td>}
                 <td><div className="pdf-actions">{booking.letterId && <button className="table-action" onClick={() => onReadLetter(booking)}>Surat PDF</button>}{booking.sarprasReportPath && <button className="table-action" onClick={() => onReadReport(booking.sarprasReportPath ?? null, `Laporan Sarpras ${room?.name ?? 'booking'}.pdf`)}>Laporan Sarpras</button>}{!booking.letterId && !booking.sarprasReportPath && <span>Belum ada</span>}</div></td>
+                {canRequest && <td><RevisionChoices createdAt={booking.createdAt} declinedAt={booking.revisionDeclinedAt} eligible={booking.status === 'ditolak'} onRevise={() => onStartRevision(booking)} onDecline={() => onDeclineRevision(booking)} /></td>}
                 {canRequest && <td>{['diajukan_sarpras', 'menunggu_kepsek'].includes(booking.status) && <button className="table-action table-action-danger" onClick={() => onCancel(booking.id)}>Batalkan</button>}</td>}
+                {!canRequest && role === 'sarpras' && <td>{['disetujui', 'ditolak', 'dibatalkan'].includes(booking.status) && <button className="table-action" type="button" onClick={() => { void onArchiveHistory('booking', booking.id, !booking.isArchived) }}>{booking.isArchived ? 'Pulihkan' : 'Arsipkan'}</button>}</td>}
+                {!canRequest && isAdmin && showArchivedHistory && <td><button className="table-action table-action-danger" type="button" onClick={() => { void onDeleteBookings([booking.id]) }}>Hapus permanen</button></td>}
               </tr>
             })}</tbody>
           </table></div>
@@ -2540,30 +3648,39 @@ function BookingView({
   )
 }
 
-function DatasetView({ role, rooms, inventoryItems, onAddItem, onUpdateQuantity, onArchiveItem }: {
+function DatasetView({ role, userId, rooms, inventoryItems, procurementRequests, onAddItem, onUpdateQuantity, onArchiveItem, onSetMinimum, onSubmitProcurement, onStartRevision, onDeclineRevision, onArchiveHistory, onDeleteHistory }: {
   role: Role
+  userId: string
   rooms: Room[]
   inventoryItems: InventoryItem[]
+  procurementRequests: ProcurementRequest[]
+  onSetMinimum: (itemId: string, value: number) => Promise<boolean>
+  onSubmitProcurement: (item: InventoryItem, quantity: number, reason: string) => Promise<boolean>
   onAddItem: (roomId: string, name: string, quantity: number) => Promise<boolean>
   onUpdateQuantity: (itemId: string, quantity: number) => Promise<boolean>
   onArchiveItem: (itemId: string) => Promise<boolean>
+  onStartRevision: (request: ProcurementRequest) => void
+  onDeclineRevision: (request: ProcurementRequest) => void
+  onArchiveHistory: (kind: Exclude<ManagedHistoryKind, 'revision_archive'>, id: string, archive: boolean) => Promise<void>
+  onDeleteHistory: (kind: ManagedHistoryKind, ids: string[]) => Promise<boolean>
 }) {
+  const dialogs = useAppDialogs()
   const [selectedRoom, setSelectedRoom] = useState('all')
   const [newRoomId, setNewRoomId] = useState(rooms[0]?.id ?? '')
   const [newItemName, setNewItemName] = useState('')
   const [newItemQuantity, setNewItemQuantity] = useState('1')
   const [quantityDrafts, setQuantityDrafts] = useState<Record<string, string>>({})
+  const [minimumDrafts, setMinimumDrafts] = useState<Record<string, string>>({})
   const [savingItemId, setSavingItemId] = useState<string | null>(null)
   const [addingItem, setAddingItem] = useState(false)
   const isManager = role === 'admin' || role === 'sarpras'
   const visibleRooms = selectedRoom === 'all' ? rooms : rooms.filter((room) => room.id === selectedRoom)
   const exportTitle = selectedRoom === 'all' ? 'Dataset barang, semua ruangan' : `Dataset barang, ${visibleRooms[0]?.name ?? 'ruangan'}`
-  const exportColumns = ['Nama barang', 'Qty', 'Jumlah rusak aktif', 'Jumlah tersedia']
+  const exportColumns = ['Nama barang', 'Qty awal', 'Qty terkini', 'Rusak', 'Dipinjam', 'Stok minimum']
   const exportGroups = visibleRooms.map((room) => ({
     title: `${room.name} · ${room.location}`,
     rows: inventoryItems.filter((item) => item.roomId === room.id && item.isActive).map((item) => [
-      item.name, item.quantity === null ? '' : String(item.quantity), String(item.activeDamagedQuantity),
-      item.quantity === null ? '' : String(Math.max(0, item.quantity - item.activeDamagedQuantity)),
+      item.name, String(item.quantity ?? 0), String(item.currentQuantity ?? 0), String(item.activeDamagedQuantity), String(item.activeLoanedQuantity), String(item.minimumStock),
     ]),
   }))
   const exportRows = exportGroups.flatMap((group) => group.rows)
@@ -2605,7 +3722,7 @@ function DatasetView({ role, rooms, inventoryItems, onAddItem, onUpdateQuantity,
   }
 
   async function removeItem(item: InventoryItem, roomName: string) {
-    if (savingItemId || !window.confirm(`Hapus ${item.name} dari dataset ${roomName}? Laporan lama tetap tersimpan.`)) return
+    if (savingItemId || !await dialogs.confirm(`Hapus ${item.name} dari dataset ${roomName}? Laporan lama tetap tersimpan.`)) return
     setSavingItemId(item.id)
     try {
       await onArchiveItem(item.id)
@@ -2616,7 +3733,7 @@ function DatasetView({ role, rooms, inventoryItems, onAddItem, onUpdateQuantity,
 
   return (
     <div className="page-stack">
-      <PageIntro title="Dataset" description="Lihat jumlah barang dan jumlah rusak aktif per ruangan." />
+      <PageIntro title="Dataset" description="Pantau stok tersedia, barang rusak, peminjaman aktif, dan kebutuhan pengadaan." />
       <section className="panel dataset-panel">
         <div className="dataset-toolbar">
           <div className="dataset-toolbar-main">
@@ -2660,19 +3777,23 @@ function DatasetView({ role, rooms, inventoryItems, onAddItem, onUpdateQuantity,
               {roomItems.length === 0 ? <p className="dataset-empty">Belum ada barang di dataset ruangan ini.</p> : (
                 <div className="table-wrap">
                   <table className={`dataset-table${isManager ? ' dataset-table-managed' : ''}`} aria-label={`Dataset ${room.name}`}>
-                    <thead><tr><th scope="col">Nama barang</th><th scope="col">Qty</th><th scope="col">Jumlah rusak</th>{isManager && <th scope="col">Kelola</th>}</tr></thead>
+                    <thead><tr><th scope="col">Nama barang</th><th scope="col">Qty awal</th><th scope="col">Qty terkini</th><th scope="col">Rusak</th><th scope="col">Dipinjam</th><th scope="col">Stok minimum</th>{isManager && <th scope="col">Kelola</th>}</tr></thead>
                     <tbody>{roomItems.map((item) => {
                       const quantityValue = quantityDrafts[item.id] ?? String(item.quantity ?? 0)
                       const parsedQuantity = Number(quantityValue)
                       const quantityChanged = parsedQuantity !== item.quantity
-                      const quantityValid = Number.isInteger(parsedQuantity) && parsedQuantity >= item.activeDamagedQuantity
+                      const quantityValid = Number.isInteger(parsedQuantity) && parsedQuantity >= item.activeDamagedQuantity + item.activeLoanedQuantity
                       return <tr key={item.id}>
                         <td>{item.name}</td>
-                        <td>{isManager ? <input className="dataset-quantity-input" aria-label={`Qty ${item.name}`} type="number" min={item.activeDamagedQuantity} step="1" value={quantityValue} onChange={(event) => setQuantityDrafts((current) => ({ ...current, [item.id]: event.target.value }))} /> : item.quantity ?? ''}</td>
-                        <td>{item.activeDamagedQuantity > 0 ? <span className="dataset-damaged-count">{item.activeDamagedQuantity}</span> : ''}</td>
+                        <td>{isManager ? <input className="dataset-quantity-input" aria-label={`Qty awal ${item.name}`} type="number" min={item.activeDamagedQuantity} step="1" value={quantityValue} onChange={(event) => setQuantityDrafts((current) => ({ ...current, [item.id]: event.target.value }))} /> : item.quantity ?? 0}</td>
+                        <td>{item.currentQuantity ?? 0}</td>
+                        <td>{item.activeDamagedQuantity > 0 ? <span className="dataset-damaged-count">{item.activeDamagedQuantity}</span> : '0'}</td>
+                        <td>{item.activeLoanedQuantity > 0 ? <span className="dataset-loaned-count">{item.activeLoanedQuantity}</span> : '0'}</td>
+                        <td>{isManager ? <input className="dataset-quantity-input" aria-label={`Stok minimum ${item.name}`} type="number" min="0" step="1" value={minimumDrafts[item.id] ?? String(item.minimumStock)} onChange={(event) => setMinimumDrafts((current) => ({ ...current, [item.id]: event.target.value }))} onBlur={async (event) => { const minimum = Number(event.target.value); if (Number.isInteger(minimum) && minimum >= 0 && minimum !== item.minimumStock && await onSetMinimum(item.id, minimum)) setMinimumDrafts((current) => { const next = { ...current }; delete next[item.id]; return next }) }} /> : item.minimumStock}</td>
                         {isManager && <td><div className="dataset-item-actions">
                           <button className="table-action" type="button" disabled={!quantityChanged || !quantityValid || savingItemId !== null} onClick={() => saveQuantity(item, parsedQuantity)}>{savingItemId === item.id ? 'Menyimpan…' : 'Simpan'}</button>
-                          <button className="table-action table-action-danger" type="button" disabled={savingItemId !== null || item.activeDamagedQuantity > 0} title={item.activeDamagedQuantity > 0 ? 'Selesaikan laporan kerusakan aktif sebelum menghapus barang.' : undefined} onClick={() => removeItem(item, room.name)}>Hapus</button>
+                          {item.minimumStock > 0 && item.currentQuantity !== null && item.currentQuantity <= item.minimumStock && !procurementRequests.some((request) => request.itemId === item.id && ['menunggu_kepsek', 'disetujui'].includes(request.status)) && <button className="table-action" type="button" onClick={async () => { const quantityText = await dialogs.prompt({ title: 'Ajukan pengadaan', message: `Masukkan jumlah pengadaan untuk ${item.name}.`, inputLabel: 'Jumlah barang' }); if (quantityText === null) return; const quantity = Number(quantityText); if (!Number.isInteger(quantity) || quantity < 1) { await dialogs.alert('Jumlah pengadaan harus berupa bilangan bulat lebih dari 0.'); return; } const reason = await dialogs.prompt({ title: 'Alasan pengadaan', message: 'Jelaskan alasan pengadaan barang.', inputLabel: 'Alasan, minimal 5 karakter', minLength: 5, minLengthMessage: 'Pengajuan belum dapat dilanjutkan. Alasan harus berisi minimal 5 karakter.' }); if (reason && Number.isInteger(quantity) && quantity > 0) await onSubmitProcurement(item, quantity, reason.trim()) }}>Ajukan pengadaan</button>}
+                                                    <button className="table-action table-action-danger" type="button" disabled={savingItemId !== null || item.activeDamagedQuantity > 0 || item.activeLoanedQuantity > 0} title={item.activeDamagedQuantity > 0 || item.activeLoanedQuantity > 0 ? 'Selesaikan kerusakan atau peminjaman aktif sebelum mengarsipkan barang.' : undefined} onClick={() => removeItem(item, room.name)}>Arsip barang</button>
                         </div></td>}
                       </tr>
                     })}</tbody>
@@ -2683,14 +3804,256 @@ function DatasetView({ role, rooms, inventoryItems, onAddItem, onUpdateQuantity,
           })}
         </div>
       </section>
+      {role === 'admin' && <ProcurementHistory procurementRequests={procurementRequests} inventoryItems={inventoryItems} role={role} onArchive={onArchiveHistory} onDelete={onDeleteHistory} />}
+      {role === 'sarpras' && <section className="panel review-section"><div className="panel-heading"><div><h3>Riwayat pengadaan saya</h3><p>Revisi dapat dipilih sebelum rekomendasi ditinjau dan maksimal 3 hari sejak diajukan.</p></div></div>
+        {procurementRequests.filter((request) => request.requestedBy === userId).length === 0 ? <EmptyState icon={Building2} title="Belum ada riwayat pengadaan" description="Rekomendasi pengadaan yang kamu kirim akan tampil di sini." /> : <div className="table-wrap"><table><thead><tr><th>Barang</th><th>Jumlah usulan</th><th>Alasan</th><th>Status</th><th>Revisi</th></tr></thead><tbody>{procurementRequests.filter((request) => request.requestedBy === userId).map((request) => {
+          const item = inventoryItems.find((entry) => entry.id === request.itemId)
+          return <tr key={request.id}><td>{item?.name ?? 'Barang'}</td><td>{request.requestedQuantity}</td><td>{request.reason}</td><td>{request.status === 'menunggu_kepsek' ? 'Menunggu Kepala Sekolah' : request.status === 'disetujui' ? 'Disetujui' : request.status === 'ditolak' ? 'Ditolak' : 'Selesai'}</td><td><RevisionChoices createdAt={request.createdAt} declinedAt={request.revisionDeclinedAt} eligible={request.status === 'ditolak'} onRevise={() => onStartRevision(request)} onDecline={() => onDeclineRevision(request)} /></td></tr>
+        })}</tbody></table></div>}
+      </section>}
     </div>
   )
+}
+
+function LoansView({ role, userId, rooms, items, loans, now, onCreate, onTransition, onReadReport, onPrepareRecommendation, onStartRevision, onDeclineRevision, onOpenPhoto, onNotice, onArchiveHistory, onDeleteHistory }: {
+  role: Role
+  userId: string
+  rooms: Room[]
+  items: InventoryItem[]
+  loans: ItemLoan[]
+  now: number
+  onCreate: (values: { itemId: string; sourceRoomId: string; destinationRoomId: string; quantity: number; reason: string; expectedReturnDate: string }) => Promise<boolean>
+  onTransition: (id: string, status: LoanStatus, returnPhotos?: File[]) => Promise<boolean>
+  onReadReport: (path: string | null, name: string) => Promise<void>
+  onPrepareRecommendation: (loan: ItemLoan) => void
+  onStartRevision: (loan: ItemLoan) => void
+  onDeclineRevision: (loan: ItemLoan) => void
+  onOpenPhoto: (name: string, photos: DamagePhoto[], index?: number) => void
+  onNotice: (message: string) => void
+  onArchiveHistory: (kind: Exclude<ManagedHistoryKind, 'revision_archive'>, id: string, archive: boolean) => Promise<void>
+  onDeleteHistory: (kind: ManagedHistoryKind, ids: string[]) => Promise<boolean>
+}) {
+  const [sourceRoomId, setSourceRoomId] = useState(rooms.find((room) => !room.isArchived)?.id ?? '')
+  const [itemId, setItemId] = useState('')
+  const [submitting, setSubmitting] = useState(false)
+  const [returnTarget, setReturnTarget] = useState<ItemLoan | null>(null)
+  const [returnEvidence, setReturnEvidence] = useState<File[]>([])
+  const [returnEvidencePreviews, setReturnEvidencePreviews] = useState<string[]>([])
+  const [returnSubmitting, setReturnSubmitting] = useState(false)
+  const [showArchivedHistory, setShowArchivedHistory] = useState(false)
+  useEffect(() => {
+    const previews = returnEvidence.map((file) => URL.createObjectURL(file))
+    setReturnEvidencePreviews(previews)
+    return () => previews.forEach((url) => URL.revokeObjectURL(url))
+  }, [returnEvidence])
+  const allowedRooms = rooms.filter((room) => !room.isArchived)
+  const sourceItems = items.filter((item) => item.roomId === sourceRoomId && item.isActive && (item.currentQuantity ?? 0) > 0)
+  const ownLoans = (role === 'guru' ? loans.filter((loan) => loan.requestedBy === userId) : loans)
+    .filter((loan) => role === 'guru' || Boolean(loan.isArchived) === showArchivedHistory)
+  const waitingForSarpras = role === 'sarpras' ? loans.filter((loan) => ['diajukan', 'verifikasi_sarpras', 'disetujui', 'menunggu_verifikasi_kembali'].includes(loan.status)).length : 0
+  const waitingForPrincipal = role === 'kepsek' ? loans.filter((loan) => loan.status === 'menunggu_kepsek').length : 0
+  const loanExportColumns = ['Barang', 'Pemohon', 'Status', 'Jumlah dipinjam', 'Ruangan asal', 'Ruangan tujuan', 'Tanggal pengajuan', 'Rencana kembali', 'Tanggal dikembalikan', 'Alasan']
+  const loanExportRows = ownLoans.map((loan) => [
+    items.find((item) => item.id === loan.itemId)?.name ?? 'Barang', loan.requesterName, loanStatusLabel(loan.status), String(loan.quantity),
+    rooms.find((room) => room.id === loan.sourceRoomId)?.name ?? 'Ruangan', rooms.find((room) => room.id === loan.destinationRoomId)?.name ?? 'Ruangan',
+    new Date(loan.createdAt).toLocaleDateString('id-ID'), formatShortDate(loan.expectedReturnDate),
+    loan.returnedAt ? new Date(loan.returnedAt).toLocaleDateString('id-ID') : 'Belum dikembalikan', loan.reason,
+  ])
+  const loanExportScope = role === 'guru' ? 'riwayat-saya' : role
+  const waitingForGuru = role === 'guru' ? ownLoans.filter((loan) => loan.status === 'dipinjam'
+    || (loan.status === 'ditolak' && !loan.revisionDeclinedAt && withinRevisionWindow(loan.createdAt, loan.revisionDeclinedAt))).length : 0
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const formElement = event.currentTarget
+    const form = new FormData(formElement)
+    const quantity = Number(form.get('quantity'))
+    const reason = String(form.get('reason') ?? '').trim()
+    const destinationRoomId = String(form.get('destinationRoomId') ?? '')
+    const expectedReturnDate = String(form.get('expectedReturnDate') ?? '')
+    const item = sourceItems.find((row) => row.id === itemId)
+    if (!item || destinationRoomId === sourceRoomId || !Number.isInteger(quantity) || quantity < 1 || quantity > (item.currentQuantity ?? 0) || reason.length < 5 || !expectedReturnDate) return
+    setSubmitting(true)
+    try { if (await onCreate({ itemId, sourceRoomId, destinationRoomId, quantity, reason, expectedReturnDate })) formElement.reset() }
+    finally { setSubmitting(false) }
+  }
+  return <div className="page-stack">
+    <PageIntro title="Peminjaman barang" description="Ajukan pemindahan sementara barang. Stok berkurang saat Sarpras mencatat barang mulai dipinjam dan pulih setelah pengembalian diverifikasi." />
+    {waitingForSarpras > 0 && <div className="notice-card loan-notice" role="status"><Archive size={18} /><p>Ada {waitingForSarpras} peminjaman yang memerlukan tindakan Wakasek Sarpras.</p></div>}
+    {waitingForPrincipal > 0 && <div className="notice-card loan-notice" role="status"><Archive size={18} /><p>Ada {waitingForPrincipal} peminjaman yang menunggu persetujuan Kepala Sekolah.</p></div>}
+    {waitingForGuru > 0 && <div className="notice-card loan-notice" role="status"><Archive size={18} /><p>Ada {waitingForGuru} peminjaman yang perlu ditindaklanjuti. Barang berstatus Dipinjam dapat dikembalikan dengan melampirkan foto; pengajuan yang ditolak dapat direvisi atau ditandai Tidak revisi.</p></div>}
+    {role === 'guru' && <form className="panel form-panel" onSubmit={submit} onInvalidCapture={setIndonesianValidationMessage} onInputCapture={clearIndonesianValidationMessage} onChangeCapture={clearIndonesianValidationMessage}><h3>Ajukan peminjaman sementara</h3><div className="form-grid">
+      <label className="field"><span>Ruangan asal</span><select value={sourceRoomId} onChange={(event) => { setSourceRoomId(event.target.value); setItemId('') }} required>{allowedRooms.map((room) => <option key={room.id} value={room.id}>{room.name}</option>)}</select></label>
+      <label className="field"><span>Barang</span><select value={itemId} onChange={(event) => setItemId(event.target.value)} required><option value="">Pilih barang</option>{sourceItems.map((item) => <option key={item.id} value={item.id}>{item.name} · tersedia {item.currentQuantity}</option>)}</select></label>
+      <label className="field"><span>Ruangan tujuan</span><select name="destinationRoomId" required><option value="">Pilih ruangan</option>{allowedRooms.filter((room) => room.id !== sourceRoomId).map((room) => <option key={room.id} value={room.id}>{room.name}</option>)}</select></label>
+      <label className="field"><span>Jumlah dipinjam</span><input name="quantity" type="number" min="1" max={sourceItems.find((item) => item.id === itemId)?.currentQuantity ?? 1} step="1" required /></label>
+      <label className="field"><span>Rencana pengembalian</span><input name="expectedReturnDate" type="date" min={todayLocal()} required /></label>
+      <label className="field field-full"><span>Alasan peminjaman</span><textarea name="reason" minLength={5} maxLength={500} required /></label>
+      <div className="field-full"><button className="button button-primary" disabled={submitting || sourceItems.length === 0}>{submitting ? 'Mengirim…' : 'Kirim pengajuan'}</button></div>
+    </div></form>}
+    <section className="panel review-section"><div className="panel-heading"><div><h3>{role === 'guru' ? 'Pengajuan saya' : showArchivedHistory ? 'Arsip peminjaman' : 'Daftar peminjaman'}</h3><p>Alur: Guru mengajukan, Sarpras memverifikasi, Kepala Sekolah menyetujui, lalu Sarpras mencatat peminjaman dan memverifikasi pengembalian.</p></div><div className="booking-history-actions">{role !== 'guru' && <button className="button button-quiet" type="button" onClick={() => setShowArchivedHistory((value) => !value)}>{showArchivedHistory ? 'Lihat riwayat aktif' : 'Lihat arsip'}</button>}<ReportExportActions title="Riwayat peminjaman barang" filename={`riwayat-peminjaman-${loanExportScope}-${todayLocal()}.xlsx`} columns={loanExportColumns} rows={loanExportRows} /></div></div>
+      {ownLoans.length === 0 ? <EmptyState icon={Archive} title="Belum ada peminjaman" description={role === 'guru' ? 'Isi formulir untuk mengajukan peminjaman barang.' : 'Pengajuan Guru akan tampil di sini.'} /> : <div className="review-list">{ownLoans.map((loan) => { const item = items.find((row) => row.id === loan.itemId); const source = rooms.find((room) => room.id === loan.sourceRoomId)?.name ?? 'Ruangan'; const destination = rooms.find((room) => room.id === loan.destinationRoomId)?.name ?? 'Ruangan'; const lateDays = loanLateDays(loan.expectedReturnDate, loan.returnedAt, loan.status, now); return <article className="review-item" key={loan.id}><div className="review-item-copy"><div className="ticket-number-line"><span className={loan.status === 'dipinjam' || loan.status === 'menunggu_verifikasi_kembali' ? 'status status-gold' : statusClass(loan.status)}>{loan.isArchived ? 'Diarsipkan' : loanStatusLabel(loan.status)}</span>{lateDays > 0 && <span className="status status-danger">Terlambat {lateDays} hari</span>}</div><h4>{item?.name ?? 'Barang'}</h4><p>{loan.quantity} unit · {source} ke {destination} · rencana kembali {formatShortDate(loan.expectedReturnDate)}</p><p>{loan.reason}</p>{loan.decisionNote && <p>{loan.decisionNote}</p>}{loan.returnPhotos && loan.returnPhotos.length > 0 && <div className="loan-return-photos"><strong>Foto bukti pengembalian</strong><div>{loan.returnPhotos.map((photo, index) => <button key={photo.path} type="button" className="loan-return-photo" onClick={() => onOpenPhoto(`Bukti pengembalian ${item?.name ?? 'barang'}`, loan.returnPhotos!, index)}><img src={photo.url} alt={photo.name} /><span>{photo.name}</span></button>)}</div></div>}{role === 'guru' && loan.requestedBy === userId && <RevisionChoices createdAt={loan.createdAt} declinedAt={loan.revisionDeclinedAt} eligible={loan.status === 'ditolak'} onRevise={() => onStartRevision(loan)} onDecline={() => onDeclineRevision(loan)} />}</div><div className="review-item-actions">
+        {role === 'sarpras' && loan.status === 'diajukan' && <><button className="button button-primary" onClick={() => onTransition(loan.id, 'verifikasi_sarpras')}>Mulai verifikasi</button><button className="button button-quiet" onClick={() => onTransition(loan.id, 'ditolak')}>Tolak</button></>}
+        {loan.sarprasReportPath && <button className="button button-quiet" type="button" onClick={() => onReadReport(loan.sarprasReportPath, `Rekomendasi peminjaman ${item?.name ?? 'barang'}.pdf`)}>Lihat PDF rekomendasi</button>}
+        {role === 'sarpras' && loan.status === 'verifikasi_sarpras' && <><button className="button button-primary" type="button" onClick={() => onPrepareRecommendation(loan)}>Siapkan PDF &amp; kirim ke Kepala Sekolah</button><button className="button button-quiet" type="button" onClick={() => onTransition(loan.id, 'ditolak')}>Tolak</button></>}
+        {role === 'kepsek' && loan.status === 'menunggu_kepsek' && <><button className="button button-primary" onClick={() => onTransition(loan.id, 'disetujui')}>Setujui</button><button className="button button-quiet" onClick={() => onTransition(loan.id, 'ditolak')}>Tolak</button></>}
+        {role === 'sarpras' && loan.status === 'disetujui' && <button className="button button-primary" onClick={() => onTransition(loan.id, 'dipinjam')}>Catat mulai dipinjam</button>}
+        {role === 'guru' && loan.requestedBy === userId && loan.status === 'dipinjam' && <button className="button button-primary" type="button" onClick={() => { setReturnEvidence([]); setReturnTarget(loan) }}>Barang sudah dikembalikan</button>}
+        {role === 'sarpras' && loan.status === 'menunggu_verifikasi_kembali' && <button className="button button-primary" onClick={() => onTransition(loan.id, 'dikembalikan')}>Verifikasi telah dikembalikan</button>}
+        {role === 'sarpras' && ['dikembalikan', 'ditolak'].includes(loan.status) && <button className="button button-quiet" type="button" onClick={() => { void onArchiveHistory('loan', loan.id, !loan.isArchived) }}>{loan.isArchived ? 'Pulihkan arsip' : 'Arsipkan'}</button>}
+        {role === 'admin' && showArchivedHistory && <button className="button button-danger" type="button" onClick={() => { void onDeleteHistory('loan', [loan.id]) }}><Trash2 size={15} />Hapus permanen</button>}
+      </div></article>})}</div>}
+    </section>
+    {returnTarget && <div className="document-overlay report-overlay" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget && !returnSubmitting) setReturnTarget(null) }}>
+      <section className="recommendation-dialog return-evidence-dialog" role="dialog" aria-modal="true" aria-labelledby="return-evidence-title">
+        <header><div><strong id="return-evidence-title">Bukti pengembalian barang</strong></div><button className="icon-button" type="button" onClick={() => setReturnTarget(null)} disabled={returnSubmitting} aria-label="Tutup">×</button></header>
+        <form onSubmit={async (event) => { event.preventDefault(); if (!returnEvidence.length) return; setReturnSubmitting(true); try { if (await onTransition(returnTarget.id, 'menunggu_verifikasi_kembali', returnEvidence)) { setReturnTarget(null); setReturnEvidence([]) } } finally { setReturnSubmitting(false) } }}>
+          <p className="form-note">Pengembalian dapat diajukan kapan saja, tidak perlu menunggu tanggal rencana. Lampirkan minimal satu foto kondisi barang yang dikembalikan. Maksimal 3 MB per foto.</p>
+          <label className="field"><span>Foto bukti pengembalian</span><input type="file" accept="image/jpeg,image/png,image/webp,image/heic,image/heif" multiple onChange={(event) => {
+            const files = Array.from(event.target.files ?? [])
+            const acceptedTypes = ['image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/heif']
+            const invalid = files.find((file) => !acceptedTypes.includes(file.type) || file.size > 3 * 1024 * 1024)
+            if (invalid) { onNotice(`Foto ${invalid.name} harus berupa gambar maksimal 3 MB.`); event.target.value = ''; setReturnEvidence([]); return }
+            setReturnEvidence((previous) => [...previous, ...files])
+            event.target.value = ''
+          }} /></label>
+          {returnEvidence.length > 0 && <ul className="return-evidence-list">{returnEvidence.map((file, index) => <li key={`${file.name}-${index}`}>{returnEvidencePreviews[index] && <img className="return-evidence-preview" src={returnEvidencePreviews[index]} alt={`Pratinjau ${file.name}`} />}<span>{file.name} · {(file.size / (1024 * 1024)).toFixed(2)} MB</span><button className="button button-quiet" type="button" onClick={() => setReturnEvidence((previous) => previous.filter((_, fileIndex) => fileIndex !== index))}>Hapus</button></li>)}</ul>}
+          <div className="form-footer"><span>{returnEvidence.length} foto dipilih</span><div><button className="button button-quiet" type="button" disabled={returnSubmitting} onClick={() => setReturnTarget(null)}>Batal</button><button className="button button-primary" type="submit" disabled={returnSubmitting || returnEvidence.length === 0}>{returnSubmitting ? 'Mengirim…' : 'Kirim bukti pengembalian'}</button></div></div>
+        </form>
+      </section>
+    </div>}
+  </div>
+}
+
+function RevisionEditor({ target, rooms, items, onClose, onSave }: {
+  target: RevisionTarget
+  rooms: Room[]
+  items: InventoryItem[]
+  onClose: () => void
+  onSave: (values: RevisionValues, files: RevisionFiles) => Promise<boolean>
+}) {
+  const initialValues: RevisionValues = target.kind === 'ticket'
+    ? { title: target.record.title, category: target.record.category, damaged_quantity: String(target.record.damagedQuantity ?? 1), description: target.record.description }
+    : target.kind === 'booking'
+      ? { booking_date: target.record.date, start_time: target.record.start, end_time: target.record.end, requested_capacity: String(target.record.requestedCapacity), purpose: target.record.purpose }
+      : target.kind === 'loan'
+        ? { item_id: target.record.itemId, source_room_id: target.record.sourceRoomId, destination_room_id: target.record.destinationRoomId, quantity: String(target.record.quantity), expected_return_date: target.record.expectedReturnDate, reason: target.record.reason }
+        : { item_id: target.record.itemId, requested_quantity: String(target.record.requestedQuantity), reason: target.record.reason }
+  const [values, setValues] = useState(initialValues)
+  const [bookingLetter, setBookingLetter] = useState<File | null>(null)
+  const [photos, setPhotos] = useState<File[]>([])
+  const [submitting, setSubmitting] = useState(false)
+  const update = (name: string, value: string) => setValues((current) => ({ ...current, [name]: value }))
+  const roomsOpen = rooms.filter((room) => !room.isArchived)
+  const selectedSourceItems = items.filter((item) => item.roomId === values.source_room_id && item.isActive
+    && ((item.currentQuantity ?? 0) > 0 || (target.kind === 'loan' && item.id === target.record.itemId)))
+  const eligibleProcurementItems = items.filter((item) => item.isActive
+    && ((item.minimumStock > 0 && item.currentQuantity !== null && item.currentQuantity <= item.minimumStock)
+      || (target.kind === 'procurement' && item.id === target.record.itemId)))
+  const title = target.kind === 'ticket' ? 'Revisi laporan kerusakan' : target.kind === 'booking' ? 'Revisi booking ruangan' : target.kind === 'loan' ? 'Revisi peminjaman barang' : 'Revisi pengadaan barang'
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    setSubmitting(true)
+    try {
+      if (await onSave(values, { bookingLetter, photos })) return
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  return <div className="document-overlay report-overlay" role="presentation" onMouseDown={(event) => {
+    if (event.target === event.currentTarget && !submitting) onClose()
+  }}>
+    <section className="recommendation-dialog" role="dialog" aria-modal="true" aria-labelledby="revision-title">
+      <header><div><FileText size={18} /><strong id="revision-title">{title}</strong></div><button className="icon-button" type="button" onClick={onClose} disabled={submitting} aria-label="Tutup formulir revisi"><X size={18} /></button></header>
+      <form onSubmit={submit}>
+        <p className="form-note">Data pengajuan sebelumnya sudah diisi. Hanya pengajuan yang ditolak yang dapat direvisi dalam 3 hari sejak diajukan.</p>
+        {target.kind === 'ticket' && <div className="form-grid">
+          <p className="field field-full"><span>Ruangan dan barang tidak dapat diubah</span><strong>{target.record.roomName ?? target.record.location} · {target.record.equipment}</strong></p>
+          <label className="field"><span>Judul laporan <b>*</b></span><input value={values.title} onChange={(event) => update('title', event.target.value)} required maxLength={120} /></label>
+          <label className="field"><span>Kategori <b>*</b></span><input value={values.category} onChange={(event) => update('category', event.target.value)} required maxLength={80} /></label>
+          <label className="field"><span>Jumlah rusak <b>*</b></span><input type="number" min="1" step="1" value={values.damaged_quantity} onChange={(event) => update('damaged_quantity', event.target.value)} required /></label>
+
+          <label className="field field-full"><span>Deskripsi kerusakan <b>*</b></span><textarea rows={5} value={values.description} onChange={(event) => update('description', event.target.value)} required /></label>
+          <label className="field field-full"><span>Foto bukti</span><input type="file" accept="image/jpeg,image/png,image/webp,image/gif" multiple onChange={(event) => setPhotos(Array.from(event.target.files ?? []))} /><small>{photos.length > 0 ? `${photos.length} foto baru akan menggantikan foto lama.` : `${target.record.photos.length} foto lama tetap digunakan. Pilih foto baru untuk menggantinya.`}</small></label>
+        </div>}
+        {target.kind === 'booking' && <div className="form-grid">
+          <p className="field field-full"><span>Ruangan tidak dapat diubah</span><strong>{rooms.find((room) => room.id === target.record.roomId)?.name ?? 'Ruangan'}</strong></p>
+          <label className="field"><span>Tanggal penggunaan <b>*</b></span><input type="date" name="booking_date" min={todayLocal()} value={values.booking_date} onChange={(event) => update('booking_date', event.target.value)} required /></label>
+          <label className="field"><span>Kapasitas <b>*</b></span><input type="number" min="1" max={rooms.find((room) => room.id === target.record.roomId)?.capacity ?? 1} value={values.requested_capacity} onChange={(event) => update('requested_capacity', event.target.value)} required /></label>
+          <label className="field"><span>Mulai <b>*</b></span><input type="time" value={values.start_time} onChange={(event) => update('start_time', event.target.value)} required /></label>
+          <label className="field"><span>Selesai <b>*</b></span><input type="time" value={values.end_time} onChange={(event) => update('end_time', event.target.value)} required /></label>
+          <label className="field field-full"><span>Keperluan <b>*</b></span><textarea rows={4} value={values.purpose} onChange={(event) => update('purpose', event.target.value)} required /></label>
+          <label className="field field-full"><span>Surat PDF</span><input type="file" accept="application/pdf,.pdf" onChange={(event) => setBookingLetter(event.target.files?.[0] ?? null)} /><small>{bookingLetter?.name ?? `Surat lama tetap digunakan (${target.record.letterName ?? 'PDF'}). Pilih PDF baru jika ingin menggantinya.`}</small></label>
+        </div>}
+        {target.kind === 'loan' && <div className="form-grid">
+          <label className="field"><span>Ruangan asal <b>*</b></span><select value={values.source_room_id} onChange={(event) => update('source_room_id', event.target.value)} required>{roomsOpen.map((room) => <option key={room.id} value={room.id}>{room.name}</option>)}</select></label>
+          <label className="field"><span>Barang <b>*</b></span><select value={values.item_id} onChange={(event) => update('item_id', event.target.value)} required>{selectedSourceItems.map((item) => <option key={item.id} value={item.id}>{item.name} · tersedia {item.currentQuantity}</option>)}</select></label>
+          <label className="field"><span>Ruangan tujuan <b>*</b></span><select value={values.destination_room_id} onChange={(event) => update('destination_room_id', event.target.value)} required>{roomsOpen.filter((room) => room.id !== values.source_room_id).map((room) => <option key={room.id} value={room.id}>{room.name}</option>)}</select></label>
+          <label className="field"><span>Jumlah dipinjam <b>*</b></span><input type="number" min="1" max={selectedSourceItems.find((item) => item.id === values.item_id)?.currentQuantity ?? 1} step="1" value={values.quantity} onChange={(event) => update('quantity', event.target.value)} required /></label>
+          <label className="field"><span>Rencana pengembalian <b>*</b></span><input type="date" min={todayLocal()} value={values.expected_return_date} onChange={(event) => update('expected_return_date', event.target.value)} required /></label>
+          <label className="field field-full"><span>Alasan peminjaman <b>*</b></span><textarea minLength={5} maxLength={500} value={values.reason} onChange={(event) => update('reason', event.target.value)} required /></label>
+        </div>}
+        {target.kind === 'procurement' && <div className="form-grid">
+          <label className="field"><span>Barang <b>*</b></span><select value={values.item_id} onChange={(event) => update('item_id', event.target.value)} required>{eligibleProcurementItems.map((item) => <option key={item.id} value={item.id}>{item.name} · tersedia {item.currentQuantity} dari minimum {item.minimumStock}</option>)}</select></label>
+          <label className="field"><span>Jumlah yang diusulkan <b>*</b></span><input type="number" min="1" step="1" value={values.requested_quantity} onChange={(event) => update('requested_quantity', event.target.value)} required /></label>
+          <label className="field field-full"><span>Alasan pengadaan <b>*</b></span><textarea minLength={5} value={values.reason} onChange={(event) => update('reason', event.target.value)} required /></label>
+        </div>}
+        <div className="form-footer"><span>Pengajuan akan tetap menunggu peninjauan setelah revisi disimpan.</span><div><button className="button button-quiet" type="button" onClick={onClose} disabled={submitting}>Batal</button><button className="button button-primary" type="submit" disabled={submitting}>{submitting ? 'Menyimpan revisi…' : 'Simpan revisi'}</button></div></div>
+      </form>
+    </section>
+  </div>
+}
+
+function ProcurementHistory({ procurementRequests, inventoryItems, role, onArchive, onDelete }: {
+  procurementRequests: ProcurementRequest[]
+  inventoryItems: InventoryItem[]
+  role: Role
+  onArchive: (kind: Exclude<ManagedHistoryKind, 'revision_archive'>, id: string, archive: boolean) => Promise<void>
+  onDelete: (kind: ManagedHistoryKind, ids: string[]) => Promise<boolean>
+}) {
+  const [showArchived, setShowArchived] = useState(false)
+  const history = procurementRequests.filter((request) => ['disetujui', 'selesai', 'ditolak'].includes(request.status) && Boolean(request.isArchived) === showArchived)
+    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+  const columns = ['Barang', 'Status', 'Jumlah diusulkan', 'Jumlah diterima', 'Selisih', 'Tanggal diajukan', 'Tanggal diperbarui', 'Alasan pengajuan', 'Alasan penolakan']
+  const rows = history.map((request) => {
+    const difference = request.receivedQuantity === null ? '' : `${request.receivedQuantity - request.requestedQuantity > 0 ? '+' : ''}${request.receivedQuantity - request.requestedQuantity}`
+    return [
+      inventoryItems.find((item) => item.id === request.itemId)?.name ?? 'Barang',
+      request.status === 'ditolak' ? 'Ditolak' : request.status === 'disetujui' ? 'Disetujui, menunggu barang diterima' : 'Selesai, barang diterima',
+      String(request.requestedQuantity), request.receivedQuantity === null ? 'Belum diterima' : String(request.receivedQuantity), difference,
+      new Date(request.createdAt).toLocaleDateString('id-ID'), new Date(request.updatedAt).toLocaleDateString('id-ID'),
+      request.reason, request.decisionNote ?? '',
+    ]
+  })
+  return <section className="panel review-section">
+    <div className="panel-heading"><div><h3>{showArchived ? 'Arsip rekomendasi pengadaan' : 'Riwayat rekomendasi pengadaan'}</h3><p>Termasuk rekomendasi ditolak, disetujui, dan barang diterima. Jumlah penerimaan dibandingkan dengan usulan.</p></div><div className="booking-history-actions">{role !== 'guru' && <button type="button" className="button button-quiet" onClick={() => setShowArchived((value) => !value)}>{showArchived ? 'Lihat riwayat aktif' : 'Lihat arsip'}</button>}<ReportExportActions title="Riwayat rekomendasi pengadaan" filename={`riwayat-rekomendasi-pengadaan-${todayLocal()}.xlsx`} columns={columns} rows={rows} /></div></div>
+    {history.length === 0 ? <EmptyState icon={Building2} title="Belum ada riwayat rekomendasi" description="Rekomendasi yang sudah diputuskan akan tampil di sini." /> : <div className="review-list">{history.map((request) => {
+      const item = inventoryItems.find((entry) => entry.id === request.itemId)
+      const difference = request.receivedQuantity === null ? null : request.receivedQuantity - request.requestedQuantity
+      const label = request.status === 'ditolak' ? 'Ditolak' : request.status === 'disetujui' ? 'Disetujui, menunggu penerimaan' : 'Barang diterima'
+      const statusTone = request.status === 'ditolak' ? 'status-danger' : request.status === 'selesai' ? 'status-green' : 'status-gold'
+      return <article className="review-item" key={request.id}><div className="review-item-copy">
+        <div className="ticket-number-line"><h4>{item?.name ?? 'Barang'}</h4><span className={`status ${statusTone}`}>{request.isArchived ? 'Diarsipkan' : label}</span></div>
+        <p>Diusulkan {request.requestedQuantity} unit · diterima {request.receivedQuantity ?? 'belum diterima'} unit</p>
+        {difference !== null && <p>{difference === 0 ? 'Jumlah diterima sesuai usulan.' : `Selisih penerimaan: ${difference > 0 ? 'lebih' : 'kurang'} ${Math.abs(difference)} unit dari usulan.`}</p>}
+        <p>Diajukan {new Date(request.createdAt).toLocaleDateString('id-ID')} · diperbarui {new Date(request.updatedAt).toLocaleDateString('id-ID')}</p>
+        <p>Alasan pengajuan: {request.reason}</p>
+        {request.status === 'ditolak' && <p className="rejection-note">Alasan penolakan: {request.decisionNote || 'Tidak dicantumkan.'}</p>}
+        {request.archiveReason && <p>Alasan arsip: {request.archiveReason}</p>}
+      </div><div className="review-item-actions">{role === 'sarpras' && <button className="button button-quiet" type="button" onClick={() => { void onArchive('procurement', request.id, !request.isArchived) }}>{request.isArchived ? 'Pulihkan arsip' : 'Arsipkan'}</button>}{role === 'admin' && showArchived && <button className="button button-danger" type="button" onClick={() => { void onDelete('procurement', [request.id]) }}><Trash2 size={15} />Hapus permanen</button>}</div></article>
+    })}</div>}
+  </section>
 }
 
 function ReviewView({
   role,
   tickets,
   bookings,
+  procurementRequests,
+  inventoryItems,
+  onReviewProcurement,
+  onCompleteProcurement,
   rooms,
   onTicketUpdate,
   onBookingUpdate,
@@ -2699,10 +4062,16 @@ function ReviewView({
   onPrepareTicketReport,
   onPrepareBookingReport,
   onOpenPhoto,
+  onArchiveHistory,
+  onDeleteHistory,
 }: {
   role: Role
   tickets: Ticket[]
   bookings: Booking[]
+  procurementRequests: ProcurementRequest[]
+  inventoryItems: InventoryItem[]
+  onReviewProcurement: (id: string, approve: boolean) => Promise<void>
+  onCompleteProcurement: (id: string, quantity: number) => Promise<void>
   rooms: Room[]
   onTicketUpdate: (id: string, status: TicketStatus, damageSeverity?: DamageSeverity) => void
   onBookingUpdate: (id: string, status: BookingStatus) => void
@@ -2710,8 +4079,11 @@ function ReviewView({
   onReadReport: (path: string | null, name: string) => void
   onPrepareTicketReport: (ticket: Ticket) => void
   onPrepareBookingReport: (booking: Booking) => void
-  onOpenPhoto: (name: string, url: string) => void
+  onOpenPhoto: (name: string, photos: DamagePhoto[], index?: number) => void
+  onArchiveHistory: (kind: Exclude<ManagedHistoryKind, 'revision_archive'>, id: string, archive: boolean) => Promise<void>
+  onDeleteHistory: (kind: ManagedHistoryKind, ids: string[]) => Promise<boolean>
 }) {
+  const dialogs = useAppDialogs()
   const [severityDrafts, setSeverityDrafts] = useState<Record<string, DamageSeverity | ''>>({})
   const roomName = (id: string) => rooms.find((room) => room.id === id)?.name ?? 'Ruangan'
   const sarprasTickets = tickets.filter((ticket) => role === 'sarpras'
@@ -2745,7 +4117,7 @@ function ReviewView({
               <div className="review-item-copy">
                 <div className="ticket-number-line"><span>{ticket.number}</span><span className={statusClass(ticket.status)}>{TICKET_LABELS[ticket.status]}</span>{ticket.status === 'menunggu_kepsek' && <span className="status status-green">Direkomendasikan Sarana Prasarana</span>}</div>
                 <h4>{ticket.title}</h4><p>{ticket.equipment} · Jumlah rusak: {ticket.damagedQuantity ?? '–'} · {ticket.roomName ?? ticket.location}</p><p>{ticket.description}</p>
-                {ticket.photoData && <button className="ticket-photo-button" onClick={() => onOpenPhoto(ticket.equipment, ticket.photoData!)} aria-label={`Buka foto kerusakan ${ticket.equipment}`}><Image className="ticket-photo" src={ticket.photoData} alt={`Dokumentasi ${ticket.equipment}`} width={220} height={150} unoptimized /></button>}
+                {ticket.photos.length > 0 && <div className="ticket-photo-grid review-photo-grid">{ticket.photos.map((photo, index) => <button className="ticket-photo-button" key={photo.path} onClick={() => onOpenPhoto(ticket.equipment, ticket.photos, index)} aria-label={`Buka foto ${index + 1} dari ${ticket.photos.length} untuk ${ticket.equipment}`}><Image className="ticket-photo" src={photo.url} alt={`Bukti ${ticket.equipment}, foto ${index + 1}`} width={220} height={150} unoptimized /></button>)}</div>}
               </div>
               <div className="review-item-side">
                 <div className="review-item-meta">
@@ -2774,6 +4146,14 @@ function ReviewView({
         )}
       </section>
 
+      {role === 'kepsek' && <>
+        <section className="panel review-section">
+          <div className="panel-heading"><div><h3>Rekomendasi pengadaan stok</h3><p>Tinjau barang yang mencapai batas stok minimum. Persetujuan ini bukan pencatatan pembelian.</p></div></div>
+          {procurementRequests.filter((request) => request.status === 'menunggu_kepsek').length === 0 ? <EmptyState icon={Building2} title="Tidak ada rekomendasi pengadaan" description="Sarpras akan mengirim rekomendasi saat stok mencapai batas minimum." /> : <div className="review-list">{procurementRequests.filter((request) => request.status === 'menunggu_kepsek').map((request) => { const item = inventoryItems.find((row) => row.id === request.itemId); return <article className="review-item" key={request.id}><div className="review-item-copy"><h4>{item?.name ?? 'Barang'}</h4><p>Sisa saat diajukan {request.stockAtRequest} dari batas minimum {request.minimumStockAtRequest}. Jumlah yang diusulkan: {request.requestedQuantity}.</p><p>{request.reason}</p></div><div className="review-item-actions"><button className="button button-primary" onClick={() => onReviewProcurement(request.id, true)}><Check size={15} />Setujui</button><button className="button button-quiet" onClick={() => onReviewProcurement(request.id, false)}><X size={15} />Tolak</button></div></article>})}</div>}
+        </section>
+      </>}
+      <ProcurementHistory procurementRequests={procurementRequests} inventoryItems={inventoryItems} role={role} onArchive={onArchiveHistory} onDelete={onDeleteHistory} />
+      {role === 'sarpras' && <section className="panel review-section"><div className="panel-heading"><div><h3>Pengadaan yang disetujui</h3><p>Catat jumlah barang setelah diterima agar stok dataset bertambah.</p></div></div>{procurementRequests.filter((request) => request.status === 'disetujui').length === 0 ? <EmptyState icon={Building2} title="Belum ada pengadaan disetujui" description="Pengadaan yang disetujui Kepala Sekolah akan tampil di sini." /> : <div className="review-list">{procurementRequests.filter((request) => request.status === 'disetujui').map((request) => { const item = inventoryItems.find((row) => row.id === request.itemId); return <article className="review-item" key={request.id}><div className="review-item-copy"><h4>{item?.name ?? 'Barang'}</h4><p>Jumlah disetujui: {request.requestedQuantity} unit.</p></div><div className="review-item-actions"><button className="button button-primary" onClick={async () => { const quantityText = await dialogs.prompt({ title: 'Catat barang diterima', message: `Usulan disetujui ${request.requestedQuantity} unit. Masukkan jumlah yang benar-benar diterima untuk menambah stok dataset.`, inputLabel: `Jumlah diterima, usulan ${request.requestedQuantity} unit` }); if (quantityText === null) return; const quantity = Number(quantityText); if (!Number.isInteger(quantity) || quantity < 1) { await dialogs.alert('Jumlah diterima harus berupa bilangan bulat minimal 1.'); return } await onCompleteProcurement(request.id, quantity) }}><Check size={15} />Catat barang diterima</button></div></article>})}</div>}</section>}
       <section className="panel review-section">
         <div className="panel-heading"><div><h3>{role === 'sarpras' ? 'Booking untuk direkomendasikan' : 'Booking untuk diputuskan'}</h3><p>Booking Guru/Wali Kelas, Senin sampai Minggu pukul 07.00–16.00. Waktu yang bertabrakan ditolak sebelum masuk daftar ini.</p></div></div>
         {sarprasBookings.length === 0 ? <EmptyState icon={CalendarDays} title="Tidak ada booking untuk ditinjau" description="Pengajuan booking akan tampil setelah dikirim." /> : (
@@ -2885,7 +4265,9 @@ function RoomsView({
             <form className="room-edit-form" onSubmit={(event) => submitRoomEdit(room.id, event)}>
               <label className="field"><span>Nama ruangan</span><input name="name" defaultValue={room.name} required /></label>
               <label className="field"><span>Kode ruang</span><input name="code" defaultValue={room.code} required /></label>
-              <label className="field"><span>Lokasi</span><input name="location" defaultValue={room.location} required /></label>
+              <label className="field"><span>Lokasi gedung</span><input name="location" defaultValue={room.location.replace(/(?:[,;]\s*|\s+)?(?:lantai|lt\.?)\s*[123]\b/ig, '').replace(/[,;]\s*$/, '').trim()} placeholder="Contoh: Gedung B" required /></label>
+              <label className="field"><span>Lantai</span><select name="floor" defaultValue={roomFloorplanFloor(room.name, room.location, room.floorplanFloor) ?? 1}><option value="1">Lantai 1</option><option value="2">Lantai 2</option><option value="3">Lantai 3</option></select></label>
+              <label className="field"><span>Posisi denah</span><select name="position" defaultValue={roomFloorplanPosition(room.name, room.floorplanPosition) ?? 1}><option value="1">1 · Kiri</option><option value="2">2 · Tengah</option><option value="3">3 · Kanan</option></select></label>
               <label className="field"><span>Kapasitas</span><input name="capacity" type="number" min="1" step="1" defaultValue={room.capacity} required /></label>
               <label className="field room-edit-facilities"><span>Fasilitas</span><input name="facilities" defaultValue={room.facilities === 'Belum dicantumkan.' ? '' : room.facilities} placeholder="Contoh: AC, proyektor, papan tulis" /></label>
               <div className="room-edit-actions">
@@ -2915,11 +4297,13 @@ function RoomsView({
         </article>)}
       </section>
       <section className="panel form-panel room-add-panel">
-        <div className="panel-heading"><div><h3>Tambah data ruangan</h3><p>Ruangan baru dimulai sebagai tentatif sampai kelayakannya dikonfirmasi.</p></div></div>
+        <div className="panel-heading"><div><h3>Tambah data ruangan</h3><p>Pilih lantai agar ruangan baru muncul pada daftar denah. Ruangan yang belum punya posisi fisik akan ditandai belum dipetakan.</p></div></div>
         <form className="room-add-form" onSubmit={onAdd}>
           <label className="field"><span>Nama ruangan</span><input name="name" placeholder="Nama sesuai data sekolah" required /></label>
           <label className="field"><span>Kode ruang</span><input name="code" placeholder="Kode ruang" required /></label>
-          <label className="field"><span>Lokasi</span><input name="location" placeholder="Gedung dan lantai" required /></label>
+          <label className="field"><span>Lokasi gedung</span><input name="location" placeholder="Contoh: Gedung B" required /></label>
+          <label className="field"><span>Lantai</span><select name="floor" defaultValue="1"><option value="1">Lantai 1</option><option value="2">Lantai 2</option><option value="3">Lantai 3</option></select></label>
+          <label className="field"><span>Posisi denah</span><select name="position" defaultValue="1"><option value="1">1 · Kiri</option><option value="2">2 · Tengah</option><option value="3">3 · Kanan</option></select></label>
           <label className="field"><span>Kapasitas</span><input name="capacity" type="number" min="1" step="1" placeholder="0" required /></label>
           <label className="field"><span>Fasilitas</span><input name="facilities" placeholder="Contoh: AC, proyektor, papan tulis" /></label>
           <button className="button button-primary" type="submit"><Plus size={16} />Tambah ruangan</button>
