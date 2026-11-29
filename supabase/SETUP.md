@@ -14,6 +14,8 @@ Migration `0001_initial_schema.sql` sudah dijalankan pada project yang dipakai a
 
 Migration `0017_loan_sarpras_reports.sql` menambahkan laporan PDF wajib dari Sarpras sebelum pengajuan peminjaman diteruskan ke Kepala Sekolah. Migration `0018_submission_revisions.sql` menambahkan pilihan revisi, batas 3 hari, serta RPC untuk merevisi booking, laporan kerusakan, peminjaman, dan pengadaan. Keduanya bergantung pada skema sebelumnya.
 
+Migration `0023_count_loan_lateness_until_return_submission.sql` mencatat waktu saat Guru mengirim foto bukti pengembalian. Penghitungan keterlambatan berhenti pada waktu pengiriman tersebut, bukan saat Sarpras menyetujui pengembalian. Data lama yang masih menunggu verifikasi diisi menggunakan `updated_at` sebagai perkiraan waktu pengiriman.
+
 Riwayat migration pada project remote belum cocok dengan skema yang sudah ada. Jangan menjalankan `supabase db push` tanpa audit karena perintah itu dapat mencoba menjalankan ulang migration lama. Setelah memastikan objek dan skema pendukung sudah ada, jalankan migration yang belum diterapkan satu per satu melalui SQL Editor. Simpan hasil/error SQL Editor dan jangan lanjut jika ada error.
 
 ## Buat Admin pertama

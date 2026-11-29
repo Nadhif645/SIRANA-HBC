@@ -169,6 +169,7 @@ interface ItemLoan {
   revisionDeclinedAt: string | null
   createdAt: string
   returnedAt: string | null
+  returnSubmittedAt: string | null
   rejectionStage?: LoanStatus | null
   returnPhotoPaths?: string[]
   returnPhotos?: DamagePhoto[]
@@ -529,14 +530,24 @@ function formatShortDate(value: string) {
   }).format(new Date(value))
 }
 
-function loanLateDays(expectedReturnDate: string, returnedAt: string | null, status: LoanStatus, now: number) {
-  if (!returnedAt && !['dipinjam', 'menunggu_verifikasi_kembali'].includes(status)) return 0
+function loanLateDays(expectedReturnDate: string, returnStoppedAt: string | null, status: LoanStatus, now: number) {
+  if (!returnStoppedAt && !['dipinjam', 'menunggu_verifikasi_kembali'].includes(status)) return 0
   const dueDate = new Date(`${expectedReturnDate}T00:00:00`)
-  const comparisonDate = returnedAt ? new Date(returnedAt) : new Date(now)
+  const comparisonDate = returnStoppedAt ? new Date(returnStoppedAt) : new Date(now)
   if (!Number.isFinite(dueDate.getTime()) || !Number.isFinite(comparisonDate.getTime())) return 0
   const dueDay = Date.UTC(dueDate.getFullYear(), dueDate.getMonth(), dueDate.getDate())
   const comparisonDay = Date.UTC(comparisonDate.getFullYear(), comparisonDate.getMonth(), comparisonDate.getDate())
   return Math.max(0, Math.floor((comparisonDay - dueDay) / 86_400_000))
+}
+
+function loanTimelinessLabel(loan: ItemLoan, now: number) {
+  const hasStarted = ['dipinjam', 'menunggu_verifikasi_kembali', 'dikembalikan'].includes(loan.status)
+  if (!hasStarted) return 'Tidak berlaku'
+
+  const returnStoppedAt = loan.returnSubmittedAt ?? (loan.status === 'dikembalikan' ? loan.returnedAt : null)
+  const lateDays = loanLateDays(loan.expectedReturnDate, returnStoppedAt, loan.status, now)
+  if (returnStoppedAt) return lateDays > 0 ? `Terlambat ${lateDays} hari` : 'Tepat waktu'
+  return lateDays > 0 ? `Terlambat ${lateDays} hari, belum dikembalikan` : 'Belum dikembalikan'
 }
 
 function formatTime(value: string) {
@@ -922,7 +933,8 @@ export default function HomePage() {
           status: loan.status as LoanStatus, decisionNote: loan.decision_note,
           sarprasReport: loan.sarpras_report ?? null, sarprasReportPath: loan.sarpras_report_path ?? null,
           revisionDeclinedAt: loan.revision_declined_at ?? null, createdAt: loan.created_at,
-          returnedAt: loan.returned_at ?? null, rejectionStage: loan.rejection_stage as LoanStatus | null,
+          returnedAt: loan.returned_at ?? null, returnSubmittedAt: loan.return_submitted_at ?? null,
+          rejectionStage: loan.rejection_stage as LoanStatus | null,
           returnPhotoPaths, returnPhotos,
           isArchived: loan.is_archived ?? false, archivedAt: loan.archived_at ?? null, archiveReason: loan.archive_reason ?? null,
         }
@@ -1017,7 +1029,8 @@ export default function HomePage() {
           status: loan.status as LoanStatus, decisionNote: loan.decision_note,
           sarprasReport: loan.sarpras_report ?? null, sarprasReportPath: loan.sarpras_report_path ?? null,
           revisionDeclinedAt: loan.revision_declined_at ?? null, createdAt: loan.created_at,
-          returnedAt: loan.returned_at ?? null, rejectionStage: loan.rejection_stage as LoanStatus | null,
+          returnedAt: loan.returned_at ?? null, returnSubmittedAt: loan.return_submitted_at ?? null,
+          rejectionStage: loan.rejection_stage as LoanStatus | null,
           returnPhotoPaths, returnPhotos,
           isArchived: loan.is_archived ?? false, archivedAt: loan.archived_at ?? null, archiveReason: loan.archive_reason ?? null,
         }
@@ -1643,7 +1656,7 @@ export default function HomePage() {
       status: saved.status, decisionNote: saved.decision_note,
       sarprasReport: saved.sarpras_report ?? null, sarprasReportPath: saved.sarpras_report_path ?? null,
       revisionDeclinedAt: saved.revision_declined_at ?? null, createdAt: saved.created_at,
-      returnedAt: saved.returned_at ?? null }, ...previous])
+      returnedAt: saved.returned_at ?? null, returnSubmittedAt: saved.return_submitted_at ?? null }, ...previous])
     announce('Pengajuan peminjaman dikirim ke Wakasek Sarpras.')
     return true
   }
@@ -1686,6 +1699,7 @@ export default function HomePage() {
     setItemLoans((previous) => previous.map((entry) => entry.id === id ? {
       ...entry, status: updated.status, decisionNote: updated.decision_note,
       returnedAt: updated.returned_at ?? entry.returnedAt,
+      returnSubmittedAt: updated.return_submitted_at ?? entry.returnSubmittedAt,
       rejectionStage: updated.rejection_stage as LoanStatus | null ?? entry.rejectionStage,
       returnPhotoPaths: uploadedPaths.length ? uploadedPaths : entry.returnPhotoPaths,
       returnPhotos: signedPhotos.filter((photo): photo is DamagePhoto => photo !== null).length ? signedPhotos.filter((photo): photo is DamagePhoto => photo !== null) : entry.returnPhotos,
@@ -3852,12 +3866,14 @@ function LoansView({ role, userId, rooms, items, loans, now, onCreate, onTransit
     .filter((loan) => role === 'guru' || Boolean(loan.isArchived) === showArchivedHistory)
   const waitingForSarpras = role === 'sarpras' ? loans.filter((loan) => ['diajukan', 'verifikasi_sarpras', 'disetujui', 'menunggu_verifikasi_kembali'].includes(loan.status)).length : 0
   const waitingForPrincipal = role === 'kepsek' ? loans.filter((loan) => loan.status === 'menunggu_kepsek').length : 0
-  const loanExportColumns = ['Barang', 'Pemohon', 'Status', 'Jumlah dipinjam', 'Ruangan asal', 'Ruangan tujuan', 'Tanggal pengajuan', 'Rencana kembali', 'Tanggal dikembalikan', 'Alasan']
+  const loanExportColumns = ['Barang', 'Pemohon', 'Status', 'Jumlah dipinjam', 'Ruangan asal', 'Ruangan tujuan', 'Tanggal pengajuan', 'Rencana kembali', 'Tanggal kirim bukti pengembalian', 'Tanggal diverifikasi Sarpras', 'Ketepatan pengembalian', 'Alasan']
   const loanExportRows = ownLoans.map((loan) => [
     items.find((item) => item.id === loan.itemId)?.name ?? 'Barang', loan.requesterName, loanStatusLabel(loan.status), String(loan.quantity),
     rooms.find((room) => room.id === loan.sourceRoomId)?.name ?? 'Ruangan', rooms.find((room) => room.id === loan.destinationRoomId)?.name ?? 'Ruangan',
     new Date(loan.createdAt).toLocaleDateString('id-ID'), formatShortDate(loan.expectedReturnDate),
-    loan.returnedAt ? new Date(loan.returnedAt).toLocaleDateString('id-ID') : 'Belum dikembalikan', loan.reason,
+    loan.returnSubmittedAt ? new Date(loan.returnSubmittedAt).toLocaleString('id-ID') : 'Belum dikirim',
+    loan.returnedAt ? new Date(loan.returnedAt).toLocaleString('id-ID') : 'Belum diverifikasi',
+    loanTimelinessLabel(loan, now), loan.reason,
   ])
   const loanExportScope = role === 'guru' ? 'riwayat-saya' : role
   const waitingForGuru = role === 'guru' ? ownLoans.filter((loan) => loan.status === 'dipinjam'
@@ -3891,7 +3907,7 @@ function LoansView({ role, userId, rooms, items, loans, now, onCreate, onTransit
       <div className="field-full"><button className="button button-primary" disabled={submitting || sourceItems.length === 0}>{submitting ? 'Mengirim…' : 'Kirim pengajuan'}</button></div>
     </div></form>}
     <section className="panel review-section"><div className="panel-heading"><div><h3>{role === 'guru' ? 'Pengajuan saya' : showArchivedHistory ? 'Arsip peminjaman' : 'Daftar peminjaman'}</h3><p>Alur: Guru mengajukan, Sarpras memverifikasi, Kepala Sekolah menyetujui, lalu Sarpras mencatat peminjaman dan memverifikasi pengembalian.</p></div><div className="booking-history-actions">{role !== 'guru' && <button className="button button-quiet" type="button" onClick={() => setShowArchivedHistory((value) => !value)}>{showArchivedHistory ? 'Lihat riwayat aktif' : 'Lihat arsip'}</button>}<ReportExportActions title="Riwayat peminjaman barang" filename={`riwayat-peminjaman-${loanExportScope}-${todayLocal()}.xlsx`} columns={loanExportColumns} rows={loanExportRows} /></div></div>
-      {ownLoans.length === 0 ? <EmptyState icon={Archive} title="Belum ada peminjaman" description={role === 'guru' ? 'Isi formulir untuk mengajukan peminjaman barang.' : 'Pengajuan Guru akan tampil di sini.'} /> : <div className="review-list">{ownLoans.map((loan) => { const item = items.find((row) => row.id === loan.itemId); const source = rooms.find((room) => room.id === loan.sourceRoomId)?.name ?? 'Ruangan'; const destination = rooms.find((room) => room.id === loan.destinationRoomId)?.name ?? 'Ruangan'; const lateDays = loanLateDays(loan.expectedReturnDate, loan.returnedAt, loan.status, now); return <article className="review-item" key={loan.id}><div className="review-item-copy"><div className="ticket-number-line"><span className={loan.status === 'dipinjam' || loan.status === 'menunggu_verifikasi_kembali' ? 'status status-gold' : statusClass(loan.status)}>{loan.isArchived ? 'Diarsipkan' : loanStatusLabel(loan.status)}</span>{lateDays > 0 && <span className="status status-danger">Terlambat {lateDays} hari</span>}</div><h4>{item?.name ?? 'Barang'}</h4><p>{loan.quantity} unit · {source} ke {destination} · rencana kembali {formatShortDate(loan.expectedReturnDate)}</p><p>{loan.reason}</p>{loan.decisionNote && <p>{loan.decisionNote}</p>}{loan.returnPhotos && loan.returnPhotos.length > 0 && <div className="loan-return-photos"><strong>Foto bukti pengembalian</strong><div>{loan.returnPhotos.map((photo, index) => <button key={photo.path} type="button" className="loan-return-photo" onClick={() => onOpenPhoto(`Bukti pengembalian ${item?.name ?? 'barang'}`, loan.returnPhotos!, index)}><img src={photo.url} alt={photo.name} /><span>{photo.name}</span></button>)}</div></div>}{role === 'guru' && loan.requestedBy === userId && <RevisionChoices createdAt={loan.createdAt} declinedAt={loan.revisionDeclinedAt} eligible={loan.status === 'ditolak'} onRevise={() => onStartRevision(loan)} onDecline={() => onDeclineRevision(loan)} />}</div><div className="review-item-actions">
+      {ownLoans.length === 0 ? <EmptyState icon={Archive} title="Belum ada peminjaman" description={role === 'guru' ? 'Isi formulir untuk mengajukan peminjaman barang.' : 'Pengajuan Guru akan tampil di sini.'} /> : <div className="review-list">{ownLoans.map((loan) => { const item = items.find((row) => row.id === loan.itemId); const source = rooms.find((room) => room.id === loan.sourceRoomId)?.name ?? 'Ruangan'; const destination = rooms.find((room) => room.id === loan.destinationRoomId)?.name ?? 'Ruangan'; const lateDays = loanLateDays(loan.expectedReturnDate, loan.returnSubmittedAt ?? loan.returnedAt, loan.status, now); return <article className="review-item" key={loan.id}><div className="review-item-copy"><div className="ticket-number-line"><span className={loan.status === 'dipinjam' || loan.status === 'menunggu_verifikasi_kembali' ? 'status status-gold' : statusClass(loan.status)}>{loan.isArchived ? 'Diarsipkan' : loanStatusLabel(loan.status)}</span>{lateDays > 0 && <span className="status status-danger">Terlambat {lateDays} hari</span>}</div><h4>{item?.name ?? 'Barang'}</h4><p>{loan.quantity} unit · {source} ke {destination} · rencana kembali {formatShortDate(loan.expectedReturnDate)}</p><p>{loan.reason}</p>{loan.decisionNote && <p>{loan.decisionNote}</p>}{loan.returnPhotos && loan.returnPhotos.length > 0 && <div className="loan-return-photos"><strong>Foto bukti pengembalian</strong><div>{loan.returnPhotos.map((photo, index) => <button key={photo.path} type="button" className="loan-return-photo" onClick={() => onOpenPhoto(`Bukti pengembalian ${item?.name ?? 'barang'}`, loan.returnPhotos!, index)}><img src={photo.url} alt={photo.name} /><span>{photo.name}</span></button>)}</div></div>}{role === 'guru' && loan.requestedBy === userId && <RevisionChoices createdAt={loan.createdAt} declinedAt={loan.revisionDeclinedAt} eligible={loan.status === 'ditolak'} onRevise={() => onStartRevision(loan)} onDecline={() => onDeclineRevision(loan)} />}</div><div className="review-item-actions">
         {role === 'sarpras' && loan.status === 'diajukan' && <><button className="button button-primary" onClick={() => onTransition(loan.id, 'verifikasi_sarpras')}>Mulai verifikasi</button><button className="button button-quiet" onClick={() => onTransition(loan.id, 'ditolak')}>Tolak</button></>}
         {loan.sarprasReportPath && <button className="button button-quiet" type="button" onClick={() => onReadReport(loan.sarprasReportPath, `Rekomendasi peminjaman ${item?.name ?? 'barang'}.pdf`)}>Lihat PDF rekomendasi</button>}
         {role === 'sarpras' && loan.status === 'verifikasi_sarpras' && <><button className="button button-primary" type="button" onClick={() => onPrepareRecommendation(loan)}>Siapkan PDF &amp; kirim ke Kepala Sekolah</button><button className="button button-quiet" type="button" onClick={() => onTransition(loan.id, 'ditolak')}>Tolak</button></>}
