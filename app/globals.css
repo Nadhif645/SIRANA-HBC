@@ -222,6 +222,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .photo-selection-item figcaption { display: flex; align-items: center; justify-content: space-between; gap: 5px; margin-top: 5px; }
 .photo-selection-item figcaption span { min-width: 0; overflow: hidden; font-size: 9px; text-overflow: ellipsis; white-space: nowrap; }
 .photo-selection-item .table-action { min-height: 36px; }
+.revision-photo-selection .table-action { min-height: 44px; }
 .ticket-rejection-panel { min-width: 0; max-width: 560px; min-height: 150px; border: 1px solid var(--danger); border-radius: 10px; padding: 16px; color: #842d23; background: var(--danger-soft); }
 .ticket-rejection-label { display: block; margin-bottom: 8px; color: var(--danger); font-size: 10px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; }
 .ticket-rejection-panel strong { display: block; margin-bottom: 8px; font-size: 13px; line-height: 1.45; }

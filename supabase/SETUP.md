@@ -16,6 +16,14 @@ Migration `0017_loan_sarpras_reports.sql` menambahkan laporan PDF wajib dari Sar
 
 Migration `0023_count_loan_lateness_until_return_submission.sql` mencatat waktu saat Guru mengirim foto bukti pengembalian. Penghitungan keterlambatan berhenti pada waktu pengiriman tersebut, bukan saat Sarpras menyetujui pengembalian. Data lama yang masih menunggu verifikasi diisi menggunakan `updated_at` sebagai perkiraan waktu pengiriman.
 
+Migration `0024_inventory_stock_change_history.sql` menambahkan riwayat perubahan Qty awal dan stok minimum, termasuk penerimaan pengadaan. Perubahan manual hanya bisa dilakukan Sarpras/Admin melalui RPC, dengan alasan minimal 5 karakter. Sarpras/Admin dapat mengarsipkan dan memulihkan riwayat; penghapusan permanen hanya untuk Admin, memerlukan alasan serta konfirmasi `DELETE`, dan tetap meninggalkan catatan di `inventory_stock_history_audit`. Jalankan file migration ini satu kali melalui SQL Editor setelah migration pendukung berhasil. Riwayat sebelum migration diterapkan tidak dapat direkonstruksi.
+
+Migration `0025_admin_delete_rooms_with_audit.sql` membatasi penghapusan permanen ruangan kepada Admin melalui RPC. Ruangan harus diarsipkan terlebih dahulu, alasan minimal 5 karakter dan konfirmasi `DELETE` diwajibkan. Snapshot data ruangan sebelum dihapus tersimpan di `room_deletion_audit`.
+
+Migration `0026_room_deletion_audit_visibility.sql` memberi akses baca daftar tersebut kepada Sarpras dan Admin. Admin dapat menghapus entri dari daftar aplikasi, tetapi record dan snapshot tetap tersimpan di Supabase dengan `is_hidden = true`; alasan dan pelaku tindakan tersebut dicatat pada `room_deletion_audit_events`.
+
+Migration `0027_archive_room_deletion_entries.sql` memberi Sarpras dan Admin kemampuan untuk mengarsipkan serta memulihkan entri daftar. Perubahan status juga dicatat pada tabel event. Migration `0028_require_archive_before_hiding_room_audit.sql` mewajibkan entri diarsipkan terlebih dahulu sebelum Admin dapat menghapusnya dari daftar aplikasi; record audit tetap disimpan di Supabase. Migration `0029_prevent_archiving_rooms_with_open_workflows.sql` menolak arsip ruangan yang masih memiliki jadwal aktif, laporan kerusakan terbuka, booking belum selesai, peminjaman belum selesai, atau usulan pengadaan terbuka. Migration `0030_preserve_room_workflow_history.sql` mempertahankan booking, peminjaman, dan pengadaan terminal setelah ruangan/barang dihapus, tanpa mengizinkan referensi baru ke data yang tidak ada; workflow aktif tetap menghalangi penghapusan. Migration `0031_submit_room_item_loan_rpc.sql` menangani pengajuan Guru melalui RPC yang memvalidasi role, barang, stok, dan ruangan sebelum menyimpan permintaan. Migration `0032_snapshot_deleted_room_names_and_close_revisions.sql` menyimpan nama ruangan pada riwayat booking/laporan saat ruangan dihapus dan menutup revisi yang mengarah ke ruangan/barang yang sudah tidak ada. Jalankan migration 0025 sampai 0032 satu per satu melalui SQL Editor sebelum memakai seluruh fitur.
+
 Riwayat migration pada project remote belum cocok dengan skema yang sudah ada. Jangan menjalankan `supabase db push` tanpa audit karena perintah itu dapat mencoba menjalankan ulang migration lama. Setelah memastikan objek dan skema pendukung sudah ada, jalankan migration yang belum diterapkan satu per satu melalui SQL Editor. Simpan hasil/error SQL Editor dan jangan lanjut jika ada error.
 
 ## Buat Admin pertama
@@ -89,6 +97,33 @@ Pastikan URL lokal `http://localhost:3001/**` ditambahkan pada **Authentication 
 ## Catatan kondisi aplikasi
 
 Aplikasi memakai Supabase Auth, Database, dan Storage ketika dibuka. Data hanya muncul sesuai kebijakan RLS. Menu Kelola akun memperbarui role, persetujuan, dan status aktif profil. Membuat/menghapus pengguna Auth atau mengganti email bukan operasi browser dan perlu dilakukan dari Dashboard atau fungsi server yang memvalidasi role Admin.
+
+## Audit penghapusan ruangan
+
+Sarpras dan Admin dapat melihat Daftar penghapusan permanen pada halaman **Data ruangan** dan mengekspornya ke PDF atau Excel. Admin dapat menghapus entri dari daftar aplikasi; record utama tetap tersimpan di Supabase dengan `is_hidden = true`, dan aksi tersebut tercatat pada tabel event. Query berikut menampilkan snapshot dan status daftar melalui SQL Editor:
+
+```sql
+select id, room_id, room_name, room_code, reason, actor_id,
+       actor_name, actor_role, occurred_at, is_hidden, hidden_at,
+       hidden_by, hide_reason, before_data
+from public.room_deletion_audit
+order by occurred_at desc;
+
+select audit_id, action, reason, actor_name, actor_role, occurred_at, before_data
+from public.room_deletion_audit_events
+order by occurred_at desc;
+```
+
+## Audit riwayat stok
+
+Riwayat perubahan ditampilkan pada tab Dataset untuk Sarpras/Admin. Audit pengarsipan, pemulihan, dan penghapusan permanen hanya dapat dibaca Admin. Untuk meninjau audit melalui SQL Editor:
+
+```sql
+select history_id, action, reason, actor_name, actor_role, occurred_at,
+       before_data, after_data
+from public.inventory_stock_history_audit
+order by occurred_at desc;
+```
 
 ## Keamanan
 
