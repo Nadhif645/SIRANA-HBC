@@ -306,6 +306,11 @@ const DAMAGE_SEVERITY_LABELS: Record<DamageSeverity, string> = {
   sedang: 'Sedang',
   berat: 'Berat',
 }
+const DAMAGE_SEVERITY_DESCRIPTIONS: Record<DamageSeverity, string> = {
+  ringan: 'Barang tetap berfungsi normal. Kerusakan kecil seperti coretan atau lecet tidak mengganggu penggunaan.',
+  sedang: 'Barang masih dapat digunakan, tetapi kerusakan mengganggu. Contoh: kaki kursi tidak rata atau printer sesekali macet.',
+  berat: 'Barang tidak dapat digunakan sama sekali dan perlu diperbaiki sebelum dipakai kembali.',
+}
 
 const TICKET_LABELS: Record<TicketStatus, string> = {
   diajukan: 'Diajukan',
@@ -4482,6 +4487,14 @@ function ReviewView({
                         <option value="sedang">Sedang</option>
                         <option value="berat">Berat</option>
                       </select>
+                      <div className="severity-guide" aria-label="Panduan tingkat kerusakan">
+                        {(['ringan', 'sedang', 'berat'] as const).map((severity) => (
+                          <div className={`severity-guide-item${selectedSeverity === severity ? ' is-selected' : ''}`} key={severity}>
+                            <strong>{DAMAGE_SEVERITY_LABELS[severity]}</strong>
+                            <p>{DAMAGE_SEVERITY_DESCRIPTIONS[severity]}</p>
+                          </div>
+                        ))}
+                      </div>
                     </label>}
                     <button className="button button-primary" disabled={action.next === 'verifikasi_sarpras' && !selectedSeverity} onClick={() => action.next === 'menunggu_kepsek' ? onPrepareTicketReport(ticket) : onTicketUpdate(ticket.id, action.next, action.next === 'verifikasi_sarpras' ? selectedSeverity || undefined : undefined)}>{action.label}<ArrowRight size={15} /></button>
                   </>}

@@ -413,7 +413,7 @@ td small { margin-top: 4px; color: var(--muted); font-size: 9px; }
 .review-list { display: grid; margin-top: 13px; }
 .review-item { display: flex; justify-content: space-between; align-items: flex-start; gap: 18px; padding: 15px 0; border-top: 1px solid #edf3ef; }
 .review-item-copy { min-width: 0; flex: 1 1 auto; }
-.review-item-side { flex: 0 0 270px; display: grid; align-content: space-between; justify-items: stretch; gap: 15px; }
+.review-item-side { flex: 0 0 310px; display: grid; align-content: space-between; justify-items: stretch; gap: 15px; }
 .review-item-meta { display: grid; gap: 8px; }
 .review-item-meta > div { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; font-size: 12px; }
 .review-item-meta span { color: var(--muted); }
@@ -428,8 +428,13 @@ td small { margin-top: 4px; color: var(--muted); font-size: 9px; }
 .review-ticket-actions, .review-booking-actions { flex-direction: column; align-items: stretch; }
 .review-ticket-actions > .button, .review-booking-actions > .button { width: 100%; }
 .review-ticket-actions .severity-select-field { min-width: 0; }
-.severity-select-field { display: grid; gap: 4px; min-width: 145px; color: var(--ink-soft); font-size: 9px; font-weight: 600; }
-.severity-select-field select { width: 100%; min-height: 44px; border: 1px solid #72857c; border-radius: 7px; padding: 0 10px; color: var(--ink); background: white; font-size: 11px; }
+.severity-select-field { display: grid; gap: 7px; min-width: 145px; color: var(--ink-soft); font-size: 11px; font-weight: 700; }
+.severity-select-field select { width: 100%; min-height: 44px; border: 1px solid #72857c; border-radius: 7px; padding: 0 10px; color: var(--ink); background: white; font-size: 12px; }
+.severity-guide { display: grid; gap: 6px; }
+.severity-guide-item { display: grid; gap: 2px; border: 1px solid var(--line); border-radius: 7px; padding: 7px 9px; background: var(--surface-soft); }
+.severity-guide-item.is-selected { border-color: var(--green); background: var(--mint); }
+.severity-guide-item strong { color: var(--ink); font-size: 10px; line-height: 1.35; }
+.severity-guide-item p { margin: 0; color: var(--ink-soft); font-size: 10px; font-weight: 400; line-height: 1.4; }
 .room-admin-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 13px; }
 .room-admin-card { padding: 17px; }
 .room-admin-top { display: flex; align-items: center; justify-content: space-between; }
