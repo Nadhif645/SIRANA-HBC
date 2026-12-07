@@ -1,0 +1,124 @@
+/* Mengatur tata letak panel tinjauan, pengelolaan admin, arsip, dan dialog. */
+
+/* Susunan kartu untuk antrean pemeriksaan dan keputusan peran. */
+.review-section { padding: 18px; }
+.review-list { display: grid; margin-top: 13px; }
+.review-item { display: flex; justify-content: space-between; align-items: flex-start; gap: 18px; padding: 15px 0; border-top: 1px solid #edf3ef; }
+.review-item-copy { min-width: 0; flex: 1 1 auto; }
+.review-item-side { flex: 0 0 310px; display: grid; align-content: space-between; justify-items: stretch; gap: 15px; }
+.review-item-meta { display: grid; gap: 8px; }
+.review-item-meta > div { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; font-size: 12px; }
+.review-item-meta span { color: var(--muted); }
+.review-item-meta strong { color: var(--ink); font-size: 14px; font-weight: 700; overflow-wrap: anywhere; }
+.review-item-meta .review-severity-value { color: var(--danger); }
+.review-item-copy h4 { margin: 8px 0 4px; font-size: 13px; }
+.review-item-copy p { margin: 4px 0 0; color: var(--ink-soft); font-size: 10px; line-height: 1.5; }
+.review-item-copy small { display: block; margin-top: 7px; color: var(--muted); font-size: 9px; }
+.review-item-copy .review-requester { display: flex; align-items: baseline; gap: 5px; }
+.review-requester strong { color: var(--ink); font-size: 12px; font-weight: 700; overflow-wrap: anywhere; }
+.review-item-actions { flex: 0 0 auto; display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: flex-end; gap: 7px; }
+.review-ticket-actions, .review-booking-actions { flex-direction: column; align-items: stretch; }
+.review-ticket-actions > .button, .review-booking-actions > .button { width: 100%; }
+.review-ticket-actions .severity-select-field { min-width: 0; }
+.severity-select-field { display: grid; gap: 7px; min-width: 145px; color: var(--ink-soft); font-size: 11px; font-weight: 700; }
+.severity-select-field select { width: 100%; min-height: 44px; border: 1px solid #72857c; border-radius: 7px; padding: 0 10px; color: var(--ink); background: white; font-size: 12px; }
+.severity-guide { display: grid; gap: 6px; }
+.severity-guide-item { display: grid; gap: 2px; border: 1px solid var(--line); border-radius: 7px; padding: 7px 9px; background: var(--surface-soft); }
+.severity-guide-item.is-selected { border-color: var(--green); background: var(--mint); }
+.severity-guide-item strong { color: var(--ink); font-size: 10px; line-height: 1.35; }
+.severity-guide-item p { margin: 0; color: var(--ink-soft); font-size: 10px; font-weight: 400; line-height: 1.4; }
+/* Form dan kartu pengelolaan ruangan serta akun oleh Admin/Sarpras. */
+.room-admin-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 13px; }
+.room-admin-card { padding: 17px; }
+.room-admin-top { display: flex; align-items: center; justify-content: space-between; }
+.room-large-icon { width: 41px; height: 41px; display: grid; place-items: center; border-radius: 10px; color: var(--green); background: var(--mint); }
+.room-admin-card h3 { margin: 14px 0 4px; font-size: 14px; }
+.room-admin-card > p { margin: 0; color: var(--muted); font-size: 10px; }
+.room-admin-details { display: grid; grid-template-columns: 84px 1fr; gap: 9px 8px; margin: 16px 0; padding: 13px 0; border-top: 1px solid #edf3ef; border-bottom: 1px solid #edf3ef; font-size: 9px; }
+.room-admin-details span { color: var(--muted); }
+.room-admin-details strong { color: var(--ink-soft); font-weight: 600; }
+.room-occupancy-status { margin: -4px 0 10px; color: var(--gold); font-size: 10px; line-height: 1.5; }
+.room-occupancy-form { display: grid; gap: 9px; margin: 0 0 10px; }
+.room-add-panel { padding: 18px; }
+.room-add-form, .room-edit-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: end; gap: 13px; margin-top: 16px; }
+.room-edit-form { margin: 15px 0 10px; }
+.room-edit-facilities, .room-edit-actions { grid-column: 1 / -1; }
+.room-edit-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.account-demo-note { margin-top: 0; }
+.account-form-panel { padding: 18px; }
+.account-form { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: end; gap: 13px; margin-top: 16px; }
+.account-form-actions { display: flex; flex-wrap: wrap; gap: 8px; grid-column: 1 / -1; }
+.account-list-panel { min-width: 0; }
+.account-list { display: grid; margin-top: 12px; }
+.account-row { display: flex; align-items: center; justify-content: space-between; gap: 18px; padding: 15px 0; border-top: 1px solid #edf3ef; }
+.account-details { min-width: 0; }
+.account-details h4 { margin: 0; font-size: 13px; }
+.account-details p { margin: 5px 0 9px; color: var(--muted); font-size: 11px; overflow-wrap: anywhere; }
+.account-details > div { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; }
+.account-actions { display: flex; flex: 0 0 auto; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 7px; }
+.account-delete-button { color: var(--danger); }
+
+/* Notifikasi sementara dan lapisan dialog/pratinjau di atas halaman. */
+.toast { position: fixed; bottom: 18px; right: 24px; z-index: 200; max-width: min(420px, calc(100vw - 32px)); display: flex; align-items: flex-start; gap: 9px; border: 1px solid #b8ddc5; border-radius: 9px; padding: 12px 15px; color: var(--green-deep); background: white; box-shadow: 0 12px 34px rgba(18, 65, 47, .16); font-size: 11px; line-height: 1.45; }
+.toast svg { flex: 0 0 auto; color: var(--green); }
+.toast-error { border-color: #e6b4ab; color: #8f3025; }
+.toast-error svg { color: #b74335; }
+.app-dialog-root { display: contents; }
+.app-dialog-overlay { position: fixed; z-index: 90; inset: 0; display: grid; place-items: center; padding: 18px; background: rgba(4, 28, 21, .58); }
+.app-dialog { width: min(460px, 100%); overflow: hidden; border: 1px solid var(--line); border-radius: 10px; background: white; box-shadow: 0 18px 50px rgba(0, 0, 0, .24); }
+.app-dialog > header { min-height: 54px; display: flex; align-items: center; justify-content: space-between; gap: 12px; border-bottom: 1px solid var(--line); padding: 7px 12px 7px 17px; color: var(--green-deep); }
+.app-dialog > header strong { font-size: 13px; }
+.app-dialog form { display: grid; gap: 12px; padding: 17px; }
+.app-dialog h2 { margin: 0; color: var(--ink); font-size: 15px; }
+.app-dialog form > p { margin: 0; color: var(--ink-soft); font-size: 12px; line-height: 1.55; overflow-wrap: anywhere; }
+.app-dialog .app-dialog-input { margin-top: 2px; }
+.app-dialog-error { color: var(--danger) !important; }
+.app-dialog footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 5px; }
+.document-overlay { position: fixed; z-index: 60; inset: 0; display: grid; place-items: center; padding: 20px; background: rgba(4, 28, 21, .64); }
+.document-dialog { width: min(980px, 100%); height: min(82dvh, 820px); display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 10px; background: white; box-shadow: 0 18px 50px rgba(0, 0, 0, .24); }
+.document-dialog header { min-height: 58px; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 9px 13px 9px 17px; border-bottom: 1px solid var(--line); }
+.document-dialog header > div { min-width: 0; display: flex; align-items: center; gap: 9px; color: var(--green-deep); }
+.document-dialog header strong { overflow: hidden; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+.document-dialog iframe { width: 100%; min-height: 0; flex: 1; border: 0; background: #e8eeea; }
+.photo-dialog, .recommendation-dialog { width: min(980px, 100%); max-height: min(90dvh, 900px); display: flex; flex-direction: column; overflow: hidden; border: 1px solid var(--line); border-radius: 10px; background: white; box-shadow: 0 18px 50px rgba(0, 0, 0, .24); }
+.photo-dialog header, .recommendation-dialog header { min-height: 58px; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 9px 13px 9px 17px; border-bottom: 1px solid var(--line); }
+.photo-dialog header > div, .recommendation-dialog header > div { min-width: 0; display: flex; align-items: center; gap: 9px; color: var(--green-deep); }
+.photo-dialog header strong, .recommendation-dialog header strong { overflow: hidden; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+.photo-dialog-tools { display: flex; flex: 0 0 auto; align-items: center; gap: 6px; }
+.photo-dialog-tools .button { min-width: 44px; padding: 0 9px; }
+.photo-counter, .photo-zoom-value, .photo-pan-hint { color: var(--muted); font-size: 10px; white-space: nowrap; }
+.photo-pan-hint { color: var(--ink-soft); }
+.photo-dialog-image { min-height: 0; flex: 1; display: flex; align-items: center; justify-content: center; gap: 10px; padding: 16px; overflow: auto; background: #edf5f0; }
+.photo-dialog-image img { display: block; flex: 0 0 auto; max-width: calc(100vw - 180px); max-height: calc(90dvh - 160px); width: auto; height: auto; object-fit: contain; transform-origin: center; transition: transform .12s ease-out; }
+.photo-dialog-image img.photo-dragging { transition: none; user-select: none; }
+.photo-nav-button { width: 44px; height: 44px; flex: 0 0 auto; display: grid; place-items: center; border: 1px solid var(--line); border-radius: 8px; color: var(--green-deep); background: white; cursor: pointer; }
+.photo-nav-button:disabled { opacity: .35; cursor: not-allowed; }
+.recommendation-dialog { width: min(640px, 100%); overflow-y: auto; }
+.recommendation-dialog form { display: grid; gap: 15px; padding: 18px; }
+.recommendation-method { min-width: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; margin: 0; border: 0; padding: 0; }
+.recommendation-method legend { grid-column: 1 / -1; margin-bottom: 7px; padding: 0; color: var(--ink-soft); font-size: 11px; font-weight: 600; }
+.recommendation-method-option { min-width: 0; min-height: 58px; display: flex; align-items: center; gap: 9px; border: 1px solid #72857c; border-radius: 8px; padding: 9px 10px; background: white; cursor: pointer; }
+.recommendation-method-option.is-selected { border-color: var(--green); background: var(--surface-soft); box-shadow: inset 0 0 0 1px var(--green); }
+.recommendation-method-option input { width: 18px; height: 18px; flex: 0 0 auto; margin: 0; accent-color: var(--green); }
+.recommendation-method-option span { min-width: 0; display: grid; gap: 3px; color: var(--ink); font-size: 11px; line-height: 1.35; }
+.recommendation-method-option small { color: var(--muted); font-size: 10px; font-weight: 400; }
+.recommendation-upload { min-height: 48px; }
+.recommendation-upload-help { margin: 0; color: var(--muted); font-size: 10px; font-weight: 400; }
+.recommendation-context { display: grid; gap: 5px; border: 1px solid var(--line); border-radius: 8px; padding: 12px; background: var(--surface-soft); }
+.recommendation-context strong { margin-bottom: 3px; color: var(--green-deep); font-size: 11px; }
+.recommendation-context p { margin: 0; color: var(--ink-soft); font-size: 10px; line-height: 1.5; overflow-wrap: anywhere; }
+.recommendation-dialog .form-note { margin: 0; }
+.recommendation-dialog .form-footer { align-items: center; }
+.recommendation-dialog .form-footer > div { display: flex; gap: 8px; }
+.recommendation-dialog .field > strong { display: block; color: var(--ink); font-size: 12px; }
+.return-evidence-dialog { width: min(560px, 100%); }
+.return-evidence-list { display: grid; gap: 7px; margin: 0; padding: 0; list-style: none; }
+.return-evidence-list li { display: flex; align-items: center; justify-content: space-between; gap: 10px; border-bottom: 1px solid var(--line); padding: 7px 0; font-size: 11px; overflow-wrap: anywhere; }
+.return-evidence-preview { width: 64px; height: 54px; flex: 0 0 auto; border: 1px solid var(--line); border-radius: 5px; object-fit: cover; background: #f1f5f2; }
+.return-evidence-list li > span { min-width: 0; flex: 1; }
+.loan-return-photos { display: grid; gap: 7px; margin-top: 10px; }
+.loan-return-photos > strong { color: var(--green-deep); font-size: 11px; }
+.loan-return-photos > div { display: flex; flex-wrap: wrap; gap: 8px; }
+.loan-return-photo { width: 92px; display: grid; gap: 4px; border: 1px solid var(--line); border-radius: 7px; padding: 4px; color: var(--ink-soft); background: white; cursor: pointer; text-align: left; }
+.loan-return-photo img { width: 100%; height: 68px; border-radius: 4px; object-fit: cover; }
+.loan-return-photo span { overflow: hidden; font-size: 9px; text-overflow: ellipsis; white-space: nowrap; }

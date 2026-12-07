@@ -1,0 +1,28 @@
+/* Mengatur halaman masuk, pendaftaran, persetujuan akun, dan pesan autentikasi. */
+
+.auth-page { min-height: 100vh; display: grid; place-items: center; padding: 24px; background: var(--mint); }
+.auth-panel { width: min(440px, 100%); display: grid; gap: 18px; padding: clamp(22px, 5vw, 38px); border: 1px solid var(--line); border-radius: 12px; background: var(--surface); box-shadow: var(--shadow); }
+.auth-brand { display: flex; align-items: center; gap: 12px; margin-bottom: 6px; }
+.auth-brand > div { display: grid; gap: 3px; }
+.auth-brand strong { color: var(--green-deep); font-size: 16px; letter-spacing: .06em; }
+.auth-brand > div > span { color: var(--muted); font-size: 11px; }
+.auth-panel h1 { margin: 0; color: var(--ink); font-family: Georgia, 'Times New Roman', serif; font-size: 28px; }
+.auth-description { margin: -10px 0 0; color: var(--ink-soft); font-size: 13px; line-height: 1.55; }
+.auth-form { display: grid; gap: 15px; }
+.auth-message { margin: 0; padding: 11px 12px; border: 1px solid var(--line); border-radius: 8px; color: var(--ink-soft); background: var(--surface-soft); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+.auth-error { border-color: #e6b5aa; color: var(--danger); background: var(--danger-soft); }
+.auth-switch { margin: 0; color: var(--muted); font-size: 12px; text-align: center; }
+.auth-switch button { border: 0; padding: 3px; color: var(--green); background: transparent; font-weight: 700; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
+.signed-in-email { max-width: 220px; overflow: hidden; color: var(--muted); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+.signout-button { min-height: 40px; }
+.account-role-field { display: grid; gap: 5px; min-width: 155px; color: var(--muted); font-size: 10px; }
+.account-role-field select { min-height: 40px; max-width: 100%; border: 1px solid var(--line); border-radius: 7px; padding: 0 9px; color: var(--ink); background: white; }
+.rejection-note { display: block; margin: 6px 0; color: var(--danger); font-size: 11px; line-height: 1.45; white-space: normal; }
+@media (max-width: 560px) {
+  .auth-page { padding: 14px; }
+  .auth-panel { gap: 15px; }
+  .auth-panel h1 { font-size: 24px; }
+  .signed-in-email, .topbar-actions .role-chip { display: none; }
+  .signout-button { min-height: 36px; padding: 0 9px; }
+  .account-role-field { width: 100%; }
+}

@@ -3,6 +3,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { Check, X } from 'lucide-react'
 
+
 type DialogRequest = {
   kind: 'alert' | 'confirm' | 'prompt'
   title: string
@@ -65,6 +66,7 @@ export function AppDialogProvider({ children }: { children: ReactNode }) {
   }, [open])
 
   const value = useMemo(() => ({ alert, confirm, prompt }), [alert, confirm, prompt])
+
 
   useEffect(() => {
     if (!dialog) return

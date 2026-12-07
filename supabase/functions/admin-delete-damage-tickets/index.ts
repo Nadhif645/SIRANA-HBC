@@ -151,6 +151,29 @@ Deno.serve(async (request) => {
       p_confirmation: "DELETE",
     });
 
+    const { data: remainingTickets, error: verifyDeleteError } = await adminClient
+      .from("damage_tickets")
+      .select("id")
+      .in("id", ticketIds);
+    if (verifyDeleteError) {
+      return jsonResponse(500, { message: "Status penghapusan tidak dapat diverifikasi. Periksa kembali daftar laporan sebelum mencoba lagi." });
+    }
+    if ((remainingTickets ?? []).length > 0) {
+      const returnedCount = Array.isArray(deletedRows) ? deletedRows.length : 0;
+      const remainingIds = (remainingTickets ?? []).map((ticket) => ticket.id);
+      console.error("Damage ticket deletion verification failed", {
+        ticketIds,
+        remainingIds,
+        returnedCount,
+        rpcError: deleteError?.message ?? null,
+      });
+      return jsonResponse(500, {
+        message: deleteError?.message
+          ? `RPC gagal menghapus laporan: ${deleteError.message}`
+          : `RPC tidak melaporkan error, tetapi ${remainingIds.length} laporan masih ada (RPC mengembalikan ${returnedCount} baris). Periksa Logs Edge Function untuk detail ID.`,
+      });
+    }
+
     let records = (deletedRows ?? []) as DeleteRecord[];
     let recoveredFromAudit = false;
     if (deleteError || records.length !== ticketIds.length) {

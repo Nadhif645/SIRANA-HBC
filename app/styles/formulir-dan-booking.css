@@ -1,0 +1,53 @@
+/* Mengatur tampilan formulir umum, pemilihan jadwal, dan pengajuan booking ruangan. */
+/* Field formulir umum, unggahan berkas, dan tombol pengiriman. */
+.form-panel { padding: 21px; }
+.form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 15px; }
+.field { min-width: 0; display: grid; gap: 7px; color: var(--ink-soft); font-size: 11px; font-weight: 600; }
+.field b { color: #b8503c; }
+.field small { margin-left: 6px; color: var(--muted); font-size: 9px; font-weight: 400; }
+.field-full { grid-column: 1 / -1; }
+.field input, .field select, .field textarea {
+  width: 100%; min-height: 42px; border: 1px solid #72857c; border-radius: 7px;
+  padding: 10px 11px; color: var(--ink); background: white; font-size: 11px; font-weight: 400;
+}
+.field textarea { min-height: 88px; resize: vertical; line-height: 1.5; }
+.field input::placeholder, .field textarea::placeholder { color: #67796f; }
+.upload-control { position: relative; min-height: 48px; display: flex; align-items: center; gap: 9px; border: 1px dashed #72857c; border-radius: 8px; padding: 0 12px; color: var(--green); background: var(--surface-soft); cursor: pointer; }
+.upload-control input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+.upload-control:focus-within { outline: 3px solid var(--green); outline-offset: 2px; }
+.upload-control span { min-width: 0; max-width: 100%; overflow: hidden; font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
+.form-photo-preview { max-width: 220px; max-height: 150px; border-radius: 8px; object-fit: cover; }
+.form-note { display: flex; align-items: flex-start; gap: 8px; margin-top: 16px; border-radius: 7px; padding: 10px 11px; color: var(--ink-soft); background: var(--mint); font-size: 10px; line-height: 1.5; }
+.form-note svg { flex: 0 0 auto; color: var(--green); }
+.form-footer { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-top: 17px; padding-top: 15px; border-top: 1px solid #edf3ef; color: var(--muted); font-size: 9px; }
+
+/* Peta ruangan, pemilihan waktu, dan ringkasan jadwal booking. */
+.booking-layout { display: grid; grid-template-columns: .9fr 1.1fr; align-items: stretch; gap: 14px; }
+.booking-form-panel, .schedule-panel, .booking-history-panel { padding: 18px; }
+.booking-floorplan { margin: 0 0 15px; border: 1px solid var(--line); border-radius: 9px; padding: 10px; background: var(--surface-soft); }
+.floorplan-heading { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: 8px; margin-bottom: 9px; color: var(--muted); font-size: 10px; }
+.floorplan-heading > span { justify-self: start; }
+.floorplan-heading > strong { min-width: 0; justify-self: end; overflow: hidden; color: var(--green-deep); text-align: right; text-overflow: ellipsis; white-space: nowrap; }
+.floorplan-controls { display: flex; justify-self: center; flex-wrap: nowrap; gap: 6px; }
+.floorplan-floor-button { min-height: 44px; border: 1px solid var(--line); border-radius: 6px; padding: 0 12px; color: var(--green-deep); background: white; font: inherit; font-weight: 600; cursor: pointer; }
+.floorplan-floor-button-active { border-color: var(--green-deep); color: white; background: var(--green-deep); }
+.floorplan-floor-button:focus-visible { outline: 2px solid var(--green-deep); outline-offset: 2px; }
+.floorplan-canvas { position: relative; width: 100%; overflow: hidden; border: 1px solid var(--line); border-radius: 5px; background: white; }
+.floorplan-canvas-1, .floorplan-canvas-2, .floorplan-canvas-3 { aspect-ratio: 1310 / 490; }
+.floorplan-canvas img { object-fit: contain; }
+.floorplan-area { position: absolute; min-width: 0; min-height: 0; display: grid; place-items: center; border: 2px solid #718d75; border-radius: 7px; padding: 4px; color: var(--ink); background: #e4efe4; font: inherit; text-align: center; cursor: pointer; }
+.floorplan-area span { max-width: 100%; border: 1px solid rgba(74, 95, 80, .28); border-radius: 4px; padding: 5px 6px; color: var(--ink); background: rgba(255, 255, 255, .9); font-size: clamp(9px, .8vw, 12px); font-weight: 700; line-height: 1.25; overflow-wrap: break-word; word-break: normal; }
+.floorplan-area-sport-hall, .floorplan-area-slot-2, .floorplan-area-position-2 { border-color: #aa8957; background: #f6ecd9; }
+.floorplan-area-perpustakaan, .floorplan-area-slot-1, .floorplan-area-position-1 { border-color: #7186a3; background: #e5ebf3; }
+.floorplan-area-slot-3, .floorplan-area-position-3 { border-color: #718d75; background: #e8f0e8; }
+.floorplan-area:hover:not(:disabled) { border-color: var(--green); background: rgba(8, 116, 85, .12); }
+.floorplan-area-selected, .floorplan-area-selected:disabled { border-width: 3px; border-color: var(--green-deep); box-shadow: none; }
+.floorplan-area:disabled { cursor: default; }
+.floorplan-help, .floorplan-unavailable { margin: 8px 0 0; color: var(--muted); font-size: 10px; line-height: 1.4; }
+.floorplan-unmapped { display: grid; gap: 7px; margin-top: 10px; border-top: 1px solid var(--line); padding-top: 10px; color: var(--ink-soft); font-size: 10px; }
+.floorplan-unmapped > div { display: flex; flex-wrap: wrap; gap: 7px; }
+.floorplan-unmapped button { min-height: 40px; border: 1px solid var(--line); border-radius: 6px; padding: 0 10px; color: var(--green-deep); background: white; font: inherit; font-weight: 600; cursor: pointer; }
+.floorplan-unmapped button[aria-pressed="true"] { border-color: var(--green-deep); background: var(--mint); }
+.floorplan-unmapped button:disabled { cursor: default; }
+.floorplan-unmapped small { color: var(--muted); font-size: 9px; }
+.floorplan-unavailable { margin: 4px 0 14px; }
