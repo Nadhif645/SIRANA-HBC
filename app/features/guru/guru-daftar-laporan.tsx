@@ -5,6 +5,7 @@ import Image from 'next/image'
 import { ClipboardList, FileText, ImagePlus, Plus, Trash2 } from 'lucide-react'
 import { useAppDialogs } from '@/app/dialog-provider'
 import { EmptyState } from '@/app/components/empty-state'
+import { KontrolPaginasi } from '@/app/components/kontrol-paginasi'
 import { PageIntro } from '@/app/components/page-intro'
 import { GuruRevisiLaporan } from '@/app/features/guru/guru-revisi-laporan'
 import { ProgresLaporan } from '@/app/features/laporan/progres-laporan'
@@ -18,6 +19,7 @@ export function GuruDaftarLaporan({
   tickets,
   audit,
   onArchive,
+  onArchiveBatch,
   onNavigate,
   onDeleteTickets,
   onOpenPhoto,
@@ -31,6 +33,7 @@ export function GuruDaftarLaporan({
   tickets: Ticket[]
   audit: TicketAuditEntry[]
   onArchive: (id: string, archive: boolean) => Promise<void>
+  onArchiveBatch: (ids: string[]) => Promise<boolean>
   onNavigate: (view: 'new-ticket') => void
   onDeleteTickets: (ids: string[], reason: string, confirmation: string) => Promise<boolean>
   onOpenPhoto: (name: string, photos: DamagePhoto[], index?: number) => void
@@ -46,9 +49,15 @@ export function GuruDaftarLaporan({
 }) {
   const dialogs = useAppDialogs()
   const [archiveFilter, setArchiveFilter] = useState<'active' | 'archived'>('active')
+  // Menentukan halaman aktif pada daftar laporan dengan maksimal sepuluh kartu.
+  const [ticketListPage, setTicketListPage] = useState(1)
   // Guru dibatasi ke laporannya sendiri; reviewer/Admin memakai daftar yang sudah diizinkan server.
   const roleTickets = role === 'guru' ? tickets.filter((ticket) => ticket.requesterId === requesterId) : tickets
   const shown = roleTickets.filter((ticket) => ticket.isArchived === (archiveFilter === 'archived'))
+  const ticketListPageSize = 10
+  const ticketListPageCount = Math.max(1, Math.ceil(shown.length / ticketListPageSize))
+  const activeTicketListPage = Math.min(ticketListPage, ticketListPageCount)
+  const pagedTickets = shown.slice((activeTicketListPage - 1) * ticketListPageSize, activeTicketListPage * ticketListPageSize)
   const isAdmin = role === 'admin'
   // Ekspor mengikuti filter yang sedang tampil agar data unduhan sama dengan daftar di layar.
   const exportColumns = ['Nomor', 'Judul', 'Kategori', 'Fasilitas', 'Jumlah rusak', 'Nama ruangan', 'Lokasi', 'Tingkat kerusakan', 'Deskripsi', 'Pengaju', 'Tanggal', 'Status']
@@ -59,7 +68,14 @@ export function GuruDaftarLaporan({
     ticket.requesterName, formatShortDate(ticket.createdAt), ticketLabels[ticket.status],
   ])
   const [selectedTicketIds, setSelectedTicketIds] = useState<string[]>([])
+  const [selectedArchiveTicketIds, setSelectedArchiveTicketIds] = useState<string[]>([])
   const [deletingTickets, setDeletingTickets] = useState(false)
+  const archivableTickets = archiveFilter === 'active' && (role === 'sarpras' || role === 'admin')
+    ? shown.filter((ticket) => ['selesai', 'ditolak'].includes(ticket.status) && !ticket.isArchived)
+    : []
+  const archivableTicketsOnPage = pagedTickets.filter((ticket) => archivableTickets.some((eligible) => eligible.id === ticket.id))
+  const visibleSelectedArchiveTicketIds = selectedArchiveTicketIds.filter((id) => roleTickets.some((ticket) => ticket.id === id && !ticket.isArchived && ['selesai', 'ditolak'].includes(ticket.status)))
+  const allArchivableTicketsOnPageSelected = archivableTicketsOnPage.length > 0 && archivableTicketsOnPage.every((ticket) => visibleSelectedArchiveTicketIds.includes(ticket.id))
   const allTicketsSelected = shown.length > 0 && shown.every((ticket) => selectedTicketIds.includes(ticket.id))
   const visibleSelectedTicketIds = selectedTicketIds.filter((id) => shown.some((ticket) => ticket.id === id))
 
@@ -74,6 +90,20 @@ export function GuruDaftarLaporan({
     setSelectedTicketIds((current) => allTicketsSelected
       ? current.filter((id) => !shown.some((ticket) => ticket.id === id))
       : [...new Set([...current, ...shown.map((ticket) => ticket.id)])])
+  }
+
+  // Memilih atau melepas semua laporan terminal yang dapat diarsipkan pada halaman ini.
+  function toggleAllArchivableTicketsOnPage() {
+    setSelectedArchiveTicketIds((current) => allArchivableTicketsOnPageSelected
+      ? current.filter((id) => !archivableTicketsOnPage.some((ticket) => ticket.id === id))
+      : [...new Set([...current, ...archivableTicketsOnPage.map((ticket) => ticket.id)])])
+  }
+
+  // Mengirim satu alasan untuk arsip batch laporan yang dipilih.
+  async function archiveSelectedTickets() {
+    if (visibleSelectedArchiveTicketIds.length && await onArchiveBatch(visibleSelectedArchiveTicketIds)) {
+      setSelectedArchiveTicketIds((current) => current.filter((id) => !visibleSelectedArchiveTicketIds.includes(id)))
+    }
   }
 
   // Penghapusan permanen meminta alasan dan konfirmasi sebelum memanggil aksi server.
@@ -103,9 +133,10 @@ export function GuruDaftarLaporan({
 
       {/* Filter arsip tersedia untuk pengelola; penghapusan massal hanya muncul untuk Admin. */}
       {(isAdmin || role === 'sarpras') && <div className="ticket-bulk-actions">
-        <label className="field"><span>Tampilan laporan</span><select value={archiveFilter} onChange={(event) => { setArchiveFilter(event.target.value as 'active' | 'archived'); setSelectedTicketIds([]) }}><option value="active">Aktif</option><option value="archived">Diarsipkan</option></select></label>
+        <label className="field"><span>Tampilan laporan</span><select value={archiveFilter} onChange={(event) => { setArchiveFilter(event.target.value as 'active' | 'archived'); setSelectedTicketIds([]); setSelectedArchiveTicketIds([]); setTicketListPage(1) }}><option value="active">Aktif</option><option value="archived">Diarsipkan</option></select></label>
       </div>}
 
+      {(role === 'sarpras' || role === 'admin') && archiveFilter === 'active' && archivableTickets.length > 0 && <div className="ticket-bulk-actions"><label className="booking-select-control"><input type="checkbox" checked={allArchivableTicketsOnPageSelected} onChange={toggleAllArchivableTicketsOnPage} aria-label="Pilih semua laporan yang dapat diarsipkan pada halaman ini" /><span>Pilih halaman</span></label><button className="button button-quiet" type="button" onClick={() => { void archiveSelectedTickets() }} disabled={!visibleSelectedArchiveTicketIds.length}><span>Arsipkan terpilih{visibleSelectedArchiveTicketIds.length ? ` (${visibleSelectedArchiveTicketIds.length})` : ''}</span></button></div>}
       {isAdmin && archiveFilter === 'archived' && shown.length > 0 && <div className="ticket-bulk-actions">
         <label className="booking-select-control"><input type="checkbox" checked={allTicketsSelected} onChange={toggleAllTicketSelection} aria-label="Pilih semua laporan kerusakan" /><span>Pilih semua laporan</span></label>
         <button className="button button-danger" onClick={deleteSelectedTickets} disabled={visibleSelectedTicketIds.length === 0 || deletingTickets}><Trash2 size={15} />{deletingTickets ? 'Menghapus…' : `Hapus terpilih${visibleSelectedTicketIds.length > 0 ? ` (${visibleSelectedTicketIds.length})` : ''}`}</button>
@@ -114,11 +145,11 @@ export function GuruDaftarLaporan({
         <EmptyState icon={ClipboardList} title="Belum ada laporan kerusakan" description={role === 'guru' ? 'Buat laporan jika menemukan fasilitas yang perlu diperbaiki.' : 'Laporan yang dikirim Guru atau Wali Kelas akan tampil di sini.'} />
       ) : (
         <div className="ticket-list">
-          {shown.map((ticket) => {
+          {pagedTickets.map((ticket) => {
             return (
               <article className="panel ticket-card" key={ticket.id}>
                 <div className="ticket-card-main">
-                  <div className="ticket-number-line">{isAdmin && archiveFilter === 'archived' && <label className="ticket-select-control"><input type="checkbox" checked={selectedTicketIds.includes(ticket.id)} onChange={() => toggleTicketSelection(ticket.id)} aria-label={`Pilih laporan ${ticket.number}`} /><span>Pilih</span></label>}<span>{ticket.number}</span><span className={statusClass(ticket.status)}>{ticketLabels[ticket.status]}</span>{ticket.status === 'menunggu_kepsek' && <span className="status status-green">Direkomendasikan Sarana Prasarana</span>}</div>
+                  <div className="ticket-number-line">{(role === 'sarpras' || role === 'admin') && archiveFilter === 'active' && archivableTicketsOnPage.some((row) => row.id === ticket.id) && <label className="ticket-select-control"><input type="checkbox" checked={visibleSelectedArchiveTicketIds.includes(ticket.id)} onChange={() => setSelectedArchiveTicketIds((current) => current.includes(ticket.id) ? current.filter((id) => id !== ticket.id) : [...current, ticket.id])} aria-label={`Pilih laporan ${ticket.number} untuk diarsipkan`} /><span>Pilih</span></label>}{isAdmin && archiveFilter === 'archived' && <label className="ticket-select-control"><input type="checkbox" checked={selectedTicketIds.includes(ticket.id)} onChange={() => toggleTicketSelection(ticket.id)} aria-label={`Pilih laporan ${ticket.number}`} /><span>Pilih</span></label>}<span>{ticket.number}</span><span className={statusClass(ticket.status)}>{ticketLabels[ticket.status]}</span>{ticket.status === 'menunggu_kepsek' && <span className="status status-green">Direkomendasikan Sarana Prasarana</span>}</div>
                   <h3>{ticket.title}</h3>
                   <p>{ticket.equipment} · Jumlah rusak: {ticket.damagedQuantity ?? '–'} · {ticket.roomName ? `${ticket.roomName} · ${ticket.location}` : ticket.location}</p>
 
@@ -150,6 +181,7 @@ export function GuruDaftarLaporan({
           })}
         </div>
       )}
+      {shown.length > 0 && <KontrolPaginasi totalItems={shown.length} currentPage={activeTicketListPage} pageSize={ticketListPageSize} onPageChange={setTicketListPage} label="Halaman daftar laporan kerusakan" />}
     </div>
   )
 }

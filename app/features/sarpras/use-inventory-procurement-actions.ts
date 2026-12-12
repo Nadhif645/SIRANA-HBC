@@ -5,7 +5,8 @@ import { useAppDialogs } from '@/app/dialog-provider'
 import { currentInventoryQuantity } from '@/app/features/sarpras/perhitungan-stok-inventaris'
 import { formatActionError } from '@/app/features/shared/utilitas-status-dan-pesan-error'
 import type { InventoryItem } from '@/app/types/tipe-data-inventaris-dan-alur'
-import type { InventoryStockHistory, ProcurementRequest } from '@/app/types/data-pengadaan-dan-riwayat-stok'
+import type { ItemLoan } from '@/app/types/data-peminjaman-barang'
+import type { InventoryStockChange, InventoryStockHistory, ProcurementRequest } from '@/app/types/data-pengadaan-dan-riwayat-stok'
 import type { Role } from '@/app/types/data-akun-pengelola'
 
 type InventoryProfile = { id: string; role: Role } | null
@@ -14,7 +15,10 @@ type InventoryProfile = { id: string; role: Role } | null
 function mapInventoryStockHistoryRow(row: Record<string, unknown>): InventoryStockHistory {
   return {
     id: Number(row.id), itemId: typeof row.item_id === 'string' ? row.item_id : null,
-    itemName: String(row.item_name), quantityBefore: Number(row.quantity_before), quantityAfter: Number(row.quantity_after),
+    itemName: String(row.item_name),
+    // Membaca snapshot ruangan yang mungkin kosong pada catatan lama tanpa barang tertaut.
+    roomName: typeof row.room_name === 'string' ? row.room_name : null,
+    quantityBefore: Number(row.quantity_before), quantityAfter: Number(row.quantity_after),
     minimumStockBefore: Number(row.minimum_stock_before), minimumStockAfter: Number(row.minimum_stock_after),
     reason: String(row.reason), action: (row.action ?? 'stock_updated') as InventoryStockHistory['action'],
     actorId: typeof row.actor_id === 'string' ? row.actor_id : null, actorName: String(row.actor_name),
@@ -31,6 +35,7 @@ export function useInventoryProcurementActions({
   setInventoryItems,
   setInventoryStockHistory,
   setInventoryStockHistoryError,
+  setItemLoans,
   setProcurementRequests,
   announce,
 }: {
@@ -39,6 +44,7 @@ export function useInventoryProcurementActions({
   setInventoryItems: Dispatch<SetStateAction<InventoryItem[]>>
   setInventoryStockHistory: Dispatch<SetStateAction<InventoryStockHistory[]>>
   setInventoryStockHistoryError: Dispatch<SetStateAction<string>>
+  setItemLoans: Dispatch<SetStateAction<ItemLoan[]>>
   setProcurementRequests: Dispatch<SetStateAction<ProcurementRequest[]>>
   announce: (message: string) => void
 }) {
@@ -121,6 +127,8 @@ export function useInventoryProcurementActions({
     } : item))
     setInventoryStockHistory((previous) => [{
       id: Number(historyRow.id), itemId: String(historyRow.item_id), itemName: String(historyRow.item_name),
+      // Menyimpan snapshot ruangan dari hasil RPC ke state riwayat.
+      roomName: typeof historyRow.room_name === 'string' ? historyRow.room_name : null,
       quantityBefore: Number(historyRow.quantity_before), quantityAfter: Number(historyRow.quantity_after),
       minimumStockBefore: Number(historyRow.minimum_stock_before), minimumStockAfter: Number(historyRow.minimum_stock_after),
       reason: String(historyRow.reason), action: (historyRow.action ?? 'stock_updated') as InventoryStockHistory['action'], actorId: typeof historyRow.actor_id === 'string' ? historyRow.actor_id : null,
@@ -133,6 +141,74 @@ export function useInventoryProcurementActions({
     announce(quantityChanged && minimumChanged
       ? 'Qty awal dan batas minimum stok disimpan.'
       : quantityChanged ? 'Qty awal berhasil disimpan.' : 'Batas minimum stok disimpan.')
+    return true
+  }
+
+  // Minta satu alasan, simpan perubahan ruangan secara atomik, lalu perbarui item dan riwayat.
+  async function saveRoomInventorySettings(roomId: string, changes: InventoryStockChange[]) {
+    if (!supabase || !profile || !['admin', 'sarpras', 'kepsek'].includes(profile.role)) return false
+    const roomItems = inventoryItems.filter((item) => item.roomId === roomId && item.isActive)
+    const seenItemIds = new Set<string>()
+    for (const change of changes) {
+      const current = roomItems.find((item) => item.id === change.itemId)
+      if (!current || seenItemIds.has(change.itemId)) {
+        announce('Sebagian barang sudah tidak tersedia atau bukan milik ruangan ini. Muat ulang dataset lalu coba lagi.')
+        return false
+      }
+      seenItemIds.add(change.itemId)
+      if (!Number.isInteger(change.quantity) || change.quantity < current.activeDamagedQuantity + current.activeLoanedQuantity
+        || !Number.isInteger(change.minimumStock) || change.minimumStock < 0) {
+        announce('Qty awal harus mencukupi jumlah barang rusak/dipinjam, dan stok minimum tidak boleh negatif.')
+        return false
+      }
+    }
+    const changedItems = changes.filter((change) => {
+      const current = roomItems.find((item) => item.id === change.itemId)
+      return current && (change.quantity !== current.quantity || change.minimumStock !== current.minimumStock)
+    })
+    if (changedItems.length === 0) {
+      announce('Tidak ada perubahan pada ruangan ini. Data tidak disimpan.')
+      return false
+    }
+
+    const reason = (await dialogs.prompt({
+      title: 'Alasan perubahan inventaris ruangan',
+      message: `Perubahan untuk ${changedItems.length} barang di ruangan ini akan dicatat satu per satu di riwayat. Tuliskan satu alasan untuk seluruh perubahan, minimal 5 karakter.`,
+      inputLabel: 'Alasan perubahan, minimal 5 karakter',
+      minLength: 5,
+      minLengthMessage: 'Perubahan inventaris belum disimpan. Alasan harus berisi minimal 5 karakter.',
+    }))?.trim()
+    if (!reason || reason.length < 5) return false
+
+    const { data, error } = await supabase.rpc('save_room_inventory_stock_settings', {
+      p_room_id: roomId,
+      p_changes: changedItems.map((change) => ({
+        item_id: change.itemId,
+        quantity: change.quantity,
+        minimum_stock: change.minimumStock,
+      })),
+      p_reason: reason,
+    })
+    const historyRows = data as Record<string, unknown>[] | null
+    if (error || !historyRows || historyRows.length !== changedItems.length) {
+      announce(error ? formatActionError(error, 'Perubahan inventaris gagal disimpan. Pastikan migration 0038 sudah dijalankan.') : 'Perubahan inventaris tidak tersimpan lengkap.')
+      return false
+    }
+
+    const historyByItem = new Map(historyRows.map((row) => [String(row.item_id), row]))
+    setInventoryItems((previous) => previous.map((item) => {
+      const historyRow = historyByItem.get(item.id)
+      if (!historyRow) return item
+      const quantity = Number(historyRow.quantity_after)
+      return {
+        ...item,
+        quantity,
+        currentQuantity: currentInventoryQuantity(quantity, item.activeDamagedQuantity, item.activeLoanedQuantity),
+        minimumStock: Number(historyRow.minimum_stock_after),
+      }
+    }))
+    setInventoryStockHistory((previous) => [...historyRows.map(mapInventoryStockHistoryRow), ...previous])
+    announce(`Perubahan untuk ${historyRows.length} barang berhasil disimpan dan dicatat di riwayat.`)
     return true
   }
 
@@ -193,6 +269,16 @@ export function useInventoryProcurementActions({
       announce(error ? formatActionError(error, 'Barang tidak dapat dihapus permanen. Riwayat peminjaman/pengadaan harus dipertahankan.') : 'Barang tidak ditemukan atau belum diarsipkan.')
       return false
     }
+    const deletedItem = inventoryItems.find((item) => item.id === itemId)
+    if (deletedItem) {
+      // Mempertahankan nama barang pada riwayat yang sedang tampil sebelum data dimuat ulang.
+      setItemLoans((previous) => previous.map((loan) => loan.itemId === itemId
+        ? { ...loan, itemNameSnapshot: loan.itemNameSnapshot ?? deletedItem.name }
+        : loan))
+      setProcurementRequests((previous) => previous.map((request) => request.itemId === itemId
+        ? { ...request, itemNameSnapshot: request.itemNameSnapshot ?? deletedItem.name }
+        : request))
+    }
     setInventoryItems((previous) => previous.filter((item) => item.id !== itemId))
     setInventoryStockHistory((previous) => [mapInventoryStockHistoryRow(deleted as Record<string, unknown>), ...previous])
     announce('Barang dihapus permanen dan alasan penghapusan dicatat pada riwayat perubahan stok.')
@@ -242,6 +328,8 @@ export function useInventoryProcurementActions({
     if (historyRows) {
       setInventoryStockHistory(historyRows.map((row) => ({
         id: row.id, itemId: row.item_id, itemName: row.item_name,
+        // Mempertahankan nama ruangan ketika riwayat penerimaan dimuat ulang.
+        roomName: row.room_name ?? null,
         quantityBefore: row.quantity_before, quantityAfter: row.quantity_after,
         minimumStockBefore: row.minimum_stock_before, minimumStockAfter: row.minimum_stock_after,
         reason: row.reason, action: row.action ?? 'stock_updated', actorId: row.actor_id, actorName: row.actor_name, actorRole: row.actor_role,
@@ -253,5 +341,5 @@ export function useInventoryProcurementActions({
     announce('Barang diterima dan stok diperbarui.')
   }
 
-  return { addInventoryItem, saveInventoryStockSettings, archiveInventoryItem, restoreInventoryItem, deleteArchivedInventoryItem, submitProcurement, reviewProcurement, completeProcurement }
+  return { addInventoryItem, saveInventoryStockSettings, saveRoomInventorySettings, archiveInventoryItem, restoreInventoryItem, deleteArchivedInventoryItem, submitProcurement, reviewProcurement, completeProcurement }
 }

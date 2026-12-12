@@ -3,6 +3,11 @@
 /* Susunan kartu untuk antrean pemeriksaan dan keputusan peran. */
 .review-section { padding: 18px; }
 .review-list { display: grid; margin-top: 13px; }
+/* Menjaga navigasi halaman tetap terbaca dan mudah disentuh pada daftar panjang. */
+.pagination-controls { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); color: var(--muted); font-size: 11px; }
+.pagination-controls > div { display: flex; align-items: center; gap: 8px; }
+.pagination-controls .button { min-height: 44px; }
+.pagination-controls > div > span { white-space: nowrap; }
 .review-item { display: flex; justify-content: space-between; align-items: flex-start; gap: 18px; padding: 15px 0; border-top: 1px solid #edf3ef; }
 .review-item-copy { min-width: 0; flex: 1 1 auto; }
 .review-item-side { flex: 0 0 310px; display: grid; align-content: space-between; justify-items: stretch; gap: 15px; }

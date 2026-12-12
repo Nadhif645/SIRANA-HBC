@@ -4,6 +4,7 @@ import Image from 'next/image'
 import { ArrowRight, Building2, CalendarDays, Check, ClipboardList, FileText, ImagePlus, TicketCheck, X } from 'lucide-react'
 import { useAppDialogs } from '@/app/dialog-provider'
 import { EmptyState } from '@/app/components/empty-state'
+import { KontrolPaginasi } from '@/app/components/kontrol-paginasi'
 import { PageIntro } from '@/app/components/page-intro'
 import { RiwayatPengadaan } from '@/app/features/sarpras/sarpras-dataset'
 import type { DamageSeverity, Room, TicketStatus, InventoryItem } from '@/app/types/tipe-data-inventaris-dan-alur'
@@ -28,6 +29,7 @@ export function SarprasTinjauan({
   onPrepareBookingReport,
   onOpenPhoto,
   onArchiveHistory,
+  onArchiveBatch,
   onDeleteHistory, statusClass, ticketLabels, damageSeverityLabels, damageSeverityDescriptions, bookingLabels, formatDate, today,
 }: {
   role: 'sarpras' | 'kepsek'
@@ -46,6 +48,7 @@ export function SarprasTinjauan({
   onPrepareBookingReport: (booking: Booking) => void
   onOpenPhoto: (name: string, photos: DamagePhoto[], index?: number) => void
   onArchiveHistory: (kind: 'procurement', id: string, archive: boolean) => Promise<void>
+  onArchiveBatch: (kind: 'procurement', ids: string[]) => Promise<boolean>
   onDeleteHistory: (kind: 'procurement', ids: string[]) => Promise<boolean>
   statusClass: (status: string) => string
   ticketLabels: Record<TicketStatus, string>
@@ -57,6 +60,8 @@ export function SarprasTinjauan({
 }) {
   const dialogs = useAppDialogs()
   const [severityDrafts, setSeverityDrafts] = useState<Record<string, DamageSeverity | ''>>({})
+  // Menyimpan halaman antrean booking dengan maksimal sepuluh pengajuan per halaman.
+  const [bookingPage, setBookingPage] = useState(1)
   const roomName = (id: string) => rooms.find((room) => room.id === id)?.name ?? 'Ruangan'
   // Setiap peran hanya melihat pengajuan yang sedang berada pada tahap tanggung jawabnya.
   const sarprasTickets = tickets.filter((ticket) => role === 'sarpras'
@@ -66,6 +71,10 @@ export function SarprasTinjauan({
     ? booking.status === 'diajukan_sarpras'
     : booking.status === 'menunggu_kepsek')
     .sort((a, b) => a.date.localeCompare(b.date) || a.start.localeCompare(b.start))
+  const bookingPageSize = 10
+  const bookingPageCount = Math.max(1, Math.ceil(sarprasBookings.length / bookingPageSize))
+  const activeBookingPage = Math.min(bookingPage, bookingPageCount)
+  const pagedSarprasBookings = sarprasBookings.slice((activeBookingPage - 1) * bookingPageSize, activeBookingPage * bookingPageSize)
   const ticketAction: Partial<Record<TicketStatus, { label: string; next: TicketStatus }>> = {
     diajukan: { label: 'Mulai verifikasi', next: 'verifikasi_sarpras' },
     verifikasi_sarpras: { label: 'Catat verifikasi lapangan', next: 'verifikasi_lapangan' },
@@ -131,15 +140,15 @@ export function SarprasTinjauan({
       {role === 'kepsek' && <>
         <section className="panel review-section">
           <div className="panel-heading"><div><h3>Rekomendasi pengadaan stok</h3><p>Tinjau barang yang mencapai batas stok minimum. Persetujuan ini bukan pencatatan pembelian.</p></div></div>
-          {procurementRequests.filter((request) => request.status === 'menunggu_kepsek').length === 0 ? <EmptyState icon={Building2} title="Tidak ada rekomendasi pengadaan" description="Sarpras akan mengirim rekomendasi saat stok mencapai batas minimum." /> : <div className="review-list">{procurementRequests.filter((request) => request.status === 'menunggu_kepsek').map((request) => { const item = inventoryItems.find((row) => row.id === request.itemId); return <article className="review-item" key={request.id}><div className="review-item-copy"><h4>{item?.name ?? 'Barang'}</h4><p>Sisa saat diajukan {request.stockAtRequest} dari batas minimum {request.minimumStockAtRequest}. Jumlah yang diusulkan: {request.requestedQuantity}.</p><p>{request.reason}</p></div><div className="review-item-actions"><button className="button button-primary" onClick={() => onReviewProcurement(request.id, true)}><Check size={15} />Setujui</button><button className="button button-quiet" onClick={() => onReviewProcurement(request.id, false)}><X size={15} />Tolak</button></div></article>})}</div>}
+          {procurementRequests.filter((request) => request.status === 'menunggu_kepsek').length === 0 ? <EmptyState icon={Building2} title="Tidak ada rekomendasi pengadaan" description="Sarpras akan mengirim rekomendasi saat stok mencapai batas minimum." /> : <div className="review-list">{procurementRequests.filter((request) => request.status === 'menunggu_kepsek').map((request) => { const item = inventoryItems.find((row) => row.id === request.itemId); return <article className="review-item" key={request.id}><div className="review-item-copy"><h4>{item?.name ?? request.itemNameSnapshot ?? 'Barang'}</h4><p>Sisa saat diajukan {request.stockAtRequest} dari batas minimum {request.minimumStockAtRequest}. Jumlah yang diusulkan: {request.requestedQuantity}.</p><p>{request.reason}</p></div><div className="review-item-actions"><button className="button button-primary" onClick={() => onReviewProcurement(request.id, true)}><Check size={15} />Setujui</button><button className="button button-quiet" onClick={() => onReviewProcurement(request.id, false)}><X size={15} />Tolak</button></div></article>})}</div>}
         </section>
       </>}
-      <RiwayatPengadaan procurementRequests={procurementRequests} inventoryItems={inventoryItems} role={role} onArchive={onArchiveHistory} onDelete={onDeleteHistory} today={today} />
-      {role === 'sarpras' && <section className="panel review-section"><div className="panel-heading"><div><h3>Pengadaan yang disetujui</h3><p>Catat jumlah barang setelah diterima agar stok dataset bertambah.</p></div></div>{procurementRequests.filter((request) => request.status === 'disetujui').length === 0 ? <EmptyState icon={Building2} title="Belum ada pengadaan disetujui" description="Pengadaan yang disetujui Kepala Sekolah akan tampil di sini." /> : <div className="review-list">{procurementRequests.filter((request) => request.status === 'disetujui').map((request) => { const item = inventoryItems.find((row) => row.id === request.itemId); return <article className="review-item" key={request.id}><div className="review-item-copy"><h4>{item?.name ?? 'Barang'}</h4><p>Jumlah disetujui: {request.requestedQuantity} unit.</p></div><div className="review-item-actions"><button className="button button-primary" onClick={async () => { const quantityText = await dialogs.prompt({ title: 'Catat barang diterima', message: `Usulan disetujui ${request.requestedQuantity} unit. Masukkan jumlah yang benar-benar diterima untuk menambah stok dataset.`, inputLabel: `Jumlah diterima, usulan ${request.requestedQuantity} unit` }); if (quantityText === null) return; const quantity = Number(quantityText); if (!Number.isInteger(quantity) || quantity < 1) { await dialogs.alert('Jumlah diterima harus berupa bilangan bulat minimal 1.'); return } await onCompleteProcurement(request.id, quantity) }}><Check size={15} />Catat barang diterima</button></div></article>})}</div>}</section>}
+      <RiwayatPengadaan procurementRequests={procurementRequests} inventoryItems={inventoryItems} role={role} onArchive={onArchiveHistory} onArchiveBatch={onArchiveBatch} onDelete={onDeleteHistory} today={today} />
+      {role === 'sarpras' && <section className="panel review-section"><div className="panel-heading"><div><h3>Pengadaan yang disetujui</h3><p>Catat jumlah barang setelah diterima agar stok dataset bertambah.</p></div></div>{procurementRequests.filter((request) => request.status === 'disetujui').length === 0 ? <EmptyState icon={Building2} title="Belum ada pengadaan disetujui" description="Pengadaan yang disetujui Kepala Sekolah akan tampil di sini." /> : <div className="review-list">{procurementRequests.filter((request) => request.status === 'disetujui').map((request) => { const item = inventoryItems.find((row) => row.id === request.itemId); return <article className="review-item" key={request.id}><div className="review-item-copy"><h4>{item?.name ?? request.itemNameSnapshot ?? 'Barang'}</h4><p>Jumlah disetujui: {request.requestedQuantity} unit.</p></div><div className="review-item-actions"><button className="button button-primary" onClick={async () => { const quantityText = await dialogs.prompt({ title: 'Catat barang diterima', message: `Usulan disetujui ${request.requestedQuantity} unit. Masukkan jumlah yang benar-benar diterima untuk menambah stok dataset.`, inputLabel: `Jumlah diterima, usulan ${request.requestedQuantity} unit` }); if (quantityText === null) return; const quantity = Number(quantityText); if (!Number.isInteger(quantity) || quantity < 1) { await dialogs.alert('Jumlah diterima harus berupa bilangan bulat minimal 1.'); return } await onCompleteProcurement(request.id, quantity) }}><Check size={15} />Catat barang diterima</button></div></article>})}</div>}</section>}
       <section className="panel review-section">
         <div className="panel-heading"><div><h3>{role === 'sarpras' ? 'Booking untuk direkomendasikan' : 'Booking untuk diputuskan'}</h3><p>Booking Guru/Wali Kelas, Senin sampai Minggu pukul 07.00–16.00. Waktu yang bertabrakan ditolak sebelum masuk daftar ini.</p></div></div>
         {sarprasBookings.length === 0 ? <EmptyState icon={CalendarDays} title="Tidak ada booking untuk ditinjau" description="Pengajuan booking akan tampil setelah dikirim." /> : (
-          <div className="review-list">{sarprasBookings.map((booking) => <article className="review-item" key={booking.id}>
+          <div className="review-list">{pagedSarprasBookings.map((booking) => <article className="review-item" key={booking.id}>
             <div className="review-item-copy"><div className="ticket-number-line"><span>Permintaan ruangan</span><span className={statusClass(booking.status)}>{bookingLabels[booking.status]}</span>{booking.status === 'menunggu_kepsek' && <span className="status status-green">Direkomendasikan Sarana Prasarana</span>}</div><h4>{roomName(booking.roomId)}</h4><p>{formatDate(booking.date)} · {booking.start} sampai {booking.end}</p><p>{booking.requestedCapacity} orang diminta, kapasitas ruangan {rooms.find((room) => room.id === booking.roomId)?.capacity ?? 'tidak diketahui'} orang.</p><p>{booking.purpose}</p>{booking.status === 'ditolak' && booking.rejectionNote && <p className="rejection-note">Ditolak pada tahap {booking.rejectionStage ? bookingLabels[booking.rejectionStage] : 'persetujuan Kepala Sekolah'}. Alasan: {booking.rejectionNote}</p>}</div>
             <div className="review-item-side">
               <div className="review-item-meta"><div><span>Pengaju</span><strong>{booking.requester}</strong></div></div>
@@ -152,6 +161,7 @@ export function SarprasTinjauan({
             </div>
           </article>)}</div>
         )}
+        {sarprasBookings.length > 0 && <KontrolPaginasi totalItems={sarprasBookings.length} currentPage={activeBookingPage} pageSize={bookingPageSize} onPageChange={setBookingPage} label="Halaman daftar pengajuan booking" />}
       </section>
     </div>
   )

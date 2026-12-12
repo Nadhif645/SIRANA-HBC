@@ -259,12 +259,14 @@ export default function HomePage() {
     announce,
     updateAccounts: (updater) => setData((previous) => ({ ...previous, accounts: updater(previous.accounts) })),
   })
-  const { addInventoryItem, saveInventoryStockSettings, archiveInventoryItem, restoreInventoryItem, deleteArchivedInventoryItem, submitProcurement, reviewProcurement, completeProcurement } = useInventoryProcurementActions({
+  // Hubungkan penyimpanan batch per ruangan dengan data inventaris dan riwayat aplikasi.
+  const { addInventoryItem, saveInventoryStockSettings, saveRoomInventorySettings, archiveInventoryItem, restoreInventoryItem, deleteArchivedInventoryItem, submitProcurement, reviewProcurement, completeProcurement } = useInventoryProcurementActions({
     profile: profile ? { id: profile.id, role: profile.role } : null,
     inventoryItems,
     setInventoryItems,
     setInventoryStockHistory,
     setInventoryStockHistoryError,
+    setItemLoans,
     setProcurementRequests,
     announce,
   })
@@ -278,7 +280,7 @@ export default function HomePage() {
     })),
     addRoomState: (room) => setData((previous) => ({ ...previous, rooms: [...previous.rooms, room] })),
   })
-  const { getRoomArchiveBlockers, setRoomArchived, deleteRoom, archiveRoomDeletionAuditEntry, hideRoomDeletionAuditEntry } = useRoomArchiveActions({
+  const { getRoomArchiveBlockers, setRoomArchived, deleteRoom, archiveRoomDeletionAuditEntry, archiveRoomDeletionAuditEntriesBatch, hideRoomDeletionAuditEntry } = useRoomArchiveActions({
     data,
     setData,
     profile: profile ? { id: profile.id, role: profile.role } : null,
@@ -292,7 +294,7 @@ export default function HomePage() {
     setBookingRoom,
     announce,
   })
-  const { setTicketArchived, archiveWorkflowHistory, deleteArchivedHistory, archiveInventoryStockHistory, deleteInventoryStockHistory } = useArchiveHistoryActions({
+  const { setTicketArchived, archiveDamageTicketsBatch, archiveWorkflowHistory, archiveWorkflowHistoryBatch, deleteArchivedHistory, archiveInventoryStockHistory, archiveInventoryStockHistoryBatch, deleteInventoryStockHistory, deleteInventoryStockHistoryBatch } = useArchiveHistoryActions({
     profile: profile ? { id: profile.id, role: profile.role } : null,
     data,
     setData,
@@ -511,6 +513,7 @@ export default function HomePage() {
                   tickets={currentTickets}
                   audit={ticketAudit}
                   onArchive={setTicketArchived}
+                  onArchiveBatch={archiveDamageTicketsBatch}
                   onNavigate={changeView}
                   onDeleteTickets={deleteTickets}
                   onOpenPhoto={openTicketPhoto}
@@ -550,6 +553,7 @@ export default function HomePage() {
                   onCancel={(id) => updateBooking(id, 'dibatalkan')}
                   onDeleteBookings={deleteBookings}
                   onArchiveHistory={archiveWorkflowHistory}
+                  onArchiveBatch={archiveWorkflowHistoryBatch}
                   onReadLetter={readBookingLetter}
                   onReadReport={readSarprasReport}
                   onStartRevision={(record) => setRevisionTarget({ kind: 'booking', record })}
@@ -570,8 +574,8 @@ export default function HomePage() {
                   activeBookingStatuses={ACTIVE_BOOKING_STATUSES}
                 />
               )}
-              {view === 'dataset' && <SarprasDataset role={role} userId={authUser.id} rooms={data.rooms} inventoryItems={inventoryItems} itemLoans={itemLoans} procurementRequests={procurementRequests} stockHistory={inventoryStockHistory} stockHistoryError={inventoryStockHistoryError} onNotice={announce} onAddItem={addInventoryItem} onSaveInventorySettings={saveInventoryStockSettings} onArchiveItem={archiveInventoryItem} onRestoreItem={restoreInventoryItem} onDeleteArchivedItem={deleteArchivedInventoryItem} onArchiveStockHistory={archiveInventoryStockHistory} onDeleteStockHistory={deleteInventoryStockHistory} onSubmitProcurement={submitProcurement} onStartRevision={(record) => setRevisionTarget({ kind: 'procurement', record })} onDeclineRevision={(record) => { void handleSubmissionRevision({ kind: 'procurement', record }, 'decline') }} onArchiveHistory={archiveWorkflowHistory} onDeleteHistory={deleteArchivedHistory} today={todayLocal()} />}
-              {view === 'loans' && <GuruPeminjamanBarang role={role} userId={authUser.id} rooms={data.rooms} items={inventoryItems} loans={itemLoans} now={now} onCreate={createLoan} onTransition={transitionLoan} onReadReport={readSarprasReport} onPrepareRecommendation={prepareLoanRecommendation} onStartRevision={(record) => setRevisionTarget({ kind: 'loan', record })} onDeclineRevision={(record) => { void handleSubmissionRevision({ kind: 'loan', record }, 'decline') }} onOpenPhoto={openTicketPhoto} onNotice={announce} onArchiveHistory={archiveWorkflowHistory} onDeleteHistory={deleteArchivedHistory} loanStatusLabel={loanStatusLabel} loanLateDays={loanLateDays} loanTimelinessLabel={loanTimelinessLabel} statusClass={statusClass} formatShortDate={formatShortDate} withinRevisionWindow={withinRevisionWindow} today={todayLocal()} setIndonesianValidationMessage={setIndonesianValidationMessage} clearIndonesianValidationMessage={clearIndonesianValidationMessage} />}
+              {view === 'dataset' && <SarprasDataset role={role} userId={authUser.id} rooms={data.rooms} inventoryItems={inventoryItems} itemLoans={itemLoans} procurementRequests={procurementRequests} stockHistory={inventoryStockHistory} stockHistoryError={inventoryStockHistoryError} onNotice={announce} onAddItem={addInventoryItem} onSaveInventorySettings={saveInventoryStockSettings} onSaveRoomInventorySettings={saveRoomInventorySettings} onArchiveItem={archiveInventoryItem} onRestoreItem={restoreInventoryItem} onDeleteArchivedItem={deleteArchivedInventoryItem} onArchiveStockHistory={archiveInventoryStockHistory} onArchiveStockHistoryBatch={archiveInventoryStockHistoryBatch} onDeleteStockHistory={deleteInventoryStockHistory} onDeleteStockHistoryBatch={deleteInventoryStockHistoryBatch} onSubmitProcurement={submitProcurement} onStartRevision={(record) => setRevisionTarget({ kind: 'procurement', record })} onDeclineRevision={(record) => { void handleSubmissionRevision({ kind: 'procurement', record }, 'decline') }} onArchiveHistory={archiveWorkflowHistory} onArchiveBatch={archiveWorkflowHistoryBatch} onDeleteHistory={deleteArchivedHistory} today={todayLocal()} />}
+              {view === 'loans' && <GuruPeminjamanBarang role={role} userId={authUser.id} rooms={data.rooms} items={inventoryItems} loans={itemLoans} now={now} onCreate={createLoan} onTransition={transitionLoan} onReadReport={readSarprasReport} onPrepareRecommendation={prepareLoanRecommendation} onStartRevision={(record) => setRevisionTarget({ kind: 'loan', record })} onDeclineRevision={(record) => { void handleSubmissionRevision({ kind: 'loan', record }, 'decline') }} onOpenPhoto={openTicketPhoto} onNotice={announce} onArchiveHistory={archiveWorkflowHistory} onArchiveBatch={archiveWorkflowHistoryBatch} onDeleteHistory={deleteArchivedHistory} loanStatusLabel={loanStatusLabel} loanLateDays={loanLateDays} loanTimelinessLabel={loanTimelinessLabel} statusClass={statusClass} formatShortDate={formatShortDate} withinRevisionWindow={withinRevisionWindow} today={todayLocal()} setIndonesianValidationMessage={setIndonesianValidationMessage} clearIndonesianValidationMessage={clearIndonesianValidationMessage} />}
               {view === 'reviews' && isReviewer && (
                 <SarprasTinjauan
                   role={role as 'sarpras' | 'kepsek'}
@@ -590,6 +594,7 @@ export default function HomePage() {
                   onPrepareBookingReport={prepareBookingRecommendation}
                   onOpenPhoto={openTicketPhoto}
                   onArchiveHistory={archiveWorkflowHistory}
+                  onArchiveBatch={archiveWorkflowHistoryBatch}
                   onDeleteHistory={deleteArchivedHistory}
                   statusClass={statusClass} ticketLabels={TICKET_LABELS} damageSeverityLabels={DAMAGE_SEVERITY_LABELS} damageSeverityDescriptions={DAMAGE_SEVERITY_DESCRIPTIONS} bookingLabels={BOOKING_LABELS} formatDate={formatDate} today={todayLocal()}
                 />
@@ -602,6 +607,7 @@ export default function HomePage() {
                   deletionAuditError={roomDeletionAuditError}
                   onHideDeletionAuditEntry={hideRoomDeletionAuditEntry}
                   onArchiveDeletionAuditEntry={archiveRoomDeletionAuditEntry}
+                  onArchiveDeletionAuditEntriesBatch={archiveRoomDeletionAuditEntriesBatch}
                   now={now}
                   onToggle={toggleRoom}
                   onAdd={addRoom}

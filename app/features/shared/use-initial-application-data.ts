@@ -187,7 +187,8 @@ export function useInitialApplicationData({
           return signed?.signedUrl ? { path, url: signed.signedUrl, name: `Bukti pengembalian ${index + 1}` } : null
         }))).filter((photo): photo is DamagePhoto => photo !== null)
         return {
-          id: loan.id, itemId: loan.item_id, sourceRoomId: loan.source_room_id, destinationRoomId: loan.destination_room_id,
+          id: loan.id, itemId: loan.item_id, itemNameSnapshot: loan.item_name_snapshot ?? null,
+          sourceRoomId: loan.source_room_id, destinationRoomId: loan.destination_room_id,
           requestedBy: loan.requested_by, requesterName: loan.requested_by === authUser!.id ? profileRow.full_name : 'Guru',
           quantity: loan.quantity, reason: loan.reason, expectedReturnDate: loan.expected_return_date,
           status: loan.status as LoanStatus, decisionNote: loan.decision_note,
@@ -200,7 +201,8 @@ export function useInitialApplicationData({
         }
       }))
       const procurementRequests = (procurementResult.data ?? []).map((request) => ({
-        id: request.id, itemId: request.item_id, requestedBy: request.requested_by,
+        id: request.id, itemId: request.item_id, itemNameSnapshot: request.item_name_snapshot ?? null,
+        requestedBy: request.requested_by,
         requestedQuantity: request.requested_quantity, stockAtRequest: request.stock_at_request,
         minimumStockAtRequest: request.minimum_stock_at_request, reason: request.reason,
         status: request.status as ProcurementRequest['status'], decisionNote: request.decision_note,
@@ -215,6 +217,8 @@ export function useInitialApplicationData({
       setTicketAudit((auditResult.data ?? []) as TicketAuditEntry[])
       setInventoryStockHistory((stockHistoryResult.data ?? []).map((row) => ({
         id: row.id, itemId: row.item_id, itemName: row.item_name,
+        // Memuat snapshot nama ruangan dari tabel riwayat untuk tampilan dataset.
+        roomName: row.room_name ?? null,
         quantityBefore: row.quantity_before, quantityAfter: row.quantity_after,
         minimumStockBefore: row.minimum_stock_before, minimumStockAfter: row.minimum_stock_after,
         reason: row.reason, action: row.action ?? 'stock_updated', actorId: row.actor_id, actorName: row.actor_name,

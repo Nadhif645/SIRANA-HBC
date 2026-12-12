@@ -2,6 +2,7 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { Archive, Trash2 } from 'lucide-react'
 import { EmptyState } from '@/app/components/empty-state'
+import { KontrolPaginasi } from '@/app/components/kontrol-paginasi'
 import { PageIntro } from '@/app/components/page-intro'
 import { GuruRevisiLaporan } from '@/app/features/guru/guru-revisi-laporan'
 import { ReportExportActions } from '@/app/features/laporan/laporan-ekspor'
@@ -11,7 +12,7 @@ import type { ItemLoan, LoanStatus } from '@/app/types/data-peminjaman-barang'
 
 type LoanRole = 'guru' | 'sarpras' | 'kepsek' | 'admin'
 
-export function GuruPeminjamanBarang({ role, userId, rooms, items, loans, now, onCreate, onTransition, onReadReport, onPrepareRecommendation, onStartRevision, onDeclineRevision, onOpenPhoto, onNotice, onArchiveHistory, onDeleteHistory, loanStatusLabel, loanLateDays, loanTimelinessLabel, statusClass, formatShortDate, withinRevisionWindow, today, setIndonesianValidationMessage, clearIndonesianValidationMessage }: {
+export function GuruPeminjamanBarang({ role, userId, rooms, items, loans, now, onCreate, onTransition, onReadReport, onPrepareRecommendation, onStartRevision, onDeclineRevision, onOpenPhoto, onNotice, onArchiveHistory, onArchiveBatch, onDeleteHistory, loanStatusLabel, loanLateDays, loanTimelinessLabel, statusClass, formatShortDate, withinRevisionWindow, today, setIndonesianValidationMessage, clearIndonesianValidationMessage }: {
   role: LoanRole
   userId: string
   rooms: Room[]
@@ -27,6 +28,7 @@ export function GuruPeminjamanBarang({ role, userId, rooms, items, loans, now, o
   onOpenPhoto: (name: string, photos: DamagePhoto[], index?: number) => void
   onNotice: (message: string) => void
   onArchiveHistory: (kind: 'loan', id: string, archive: boolean) => Promise<void>
+  onArchiveBatch: (kind: 'loan' | 'booking', ids: string[]) => Promise<boolean>
   onDeleteHistory: (kind: 'loan', ids: string[]) => Promise<boolean>
   loanStatusLabel: (status: LoanStatus) => string
   loanLateDays: (date: string, stoppedAt: string | null, status: LoanStatus, now: number) => number
@@ -47,7 +49,11 @@ export function GuruPeminjamanBarang({ role, userId, rooms, items, loans, now, o
   const [returnEvidencePreviews, setReturnEvidencePreviews] = useState<string[]>([])
   const [returnSubmitting, setReturnSubmitting] = useState(false)
   const [showArchivedHistory, setShowArchivedHistory] = useState(false)
+  // Menentukan halaman aktif pada daftar peminjaman dengan maksimal sepuluh entri.
+  const [loanListPage, setLoanListPage] = useState(1)
   const [selectedLoanIds, setSelectedLoanIds] = useState<string[]>([])
+  // Menyimpan pilihan peminjaman selesai untuk tindakan arsip massal.
+  const [selectedLoanArchiveIds, setSelectedLoanArchiveIds] = useState<string[]>([])
 
   // URL pratinjau dibuat ulang saat pilihan berubah dan selalu dilepas untuk menghindari kebocoran memori.
   useEffect(() => {
@@ -60,6 +66,19 @@ export function GuruPeminjamanBarang({ role, userId, rooms, items, loans, now, o
   const sourceItems = items.filter((item) => item.roomId === sourceRoomId && item.isActive && (item.currentQuantity ?? 0) > 0)
   const ownLoans = (role === 'guru' ? loans.filter((loan) => loan.requestedBy === userId) : loans)
     .filter((loan) => role === 'guru' || Boolean(loan.isArchived) === showArchivedHistory)
+  const loanListPageSize = 10
+  const loanListPageCount = Math.max(1, Math.ceil(ownLoans.length / loanListPageSize))
+  const activeLoanListPage = Math.min(loanListPage, loanListPageCount)
+  const pagedOwnLoans = ownLoans.slice((activeLoanListPage - 1) * loanListPageSize, activeLoanListPage * loanListPageSize)
+  const canBulkArchiveLoans = role === 'sarpras' || role === 'admin'
+  const archivableLoans = canBulkArchiveLoans && !showArchivedHistory
+    ? ownLoans.filter((loan) => !loan.isArchived && ['dikembalikan', 'ditolak'].includes(loan.status))
+    : []
+  const archivableLoansOnPage = pagedOwnLoans.filter((loan) => archivableLoans.some((eligible) => eligible.id === loan.id))
+  const visibleSelectedLoanArchiveIds = selectedLoanArchiveIds.filter((id) => ownLoans.some((loan) =>
+    loan.id === id && !loan.isArchived && ['dikembalikan', 'ditolak'].includes(loan.status)))
+  const allArchivableLoansOnPageSelected = archivableLoansOnPage.length > 0
+    && archivableLoansOnPage.every((loan) => visibleSelectedLoanArchiveIds.includes(loan.id))
   const selectableArchivedLoans = role === 'admin' && showArchivedHistory ? ownLoans : []
   const selectedArchivedLoanIds = selectedLoanIds.filter((id) => selectableArchivedLoans.some((loan) => loan.id === id))
   const allArchivedLoansSelected = selectableArchivedLoans.length > 0 && selectableArchivedLoans.every((loan) => selectedArchivedLoanIds.includes(loan.id))
@@ -67,7 +86,7 @@ export function GuruPeminjamanBarang({ role, userId, rooms, items, loans, now, o
   const waitingForPrincipal = role === 'kepsek' ? loans.filter((loan) => loan.status === 'menunggu_kepsek').length : 0
   const loanExportColumns = ['Barang', 'Pemohon', 'Status', 'Jumlah dipinjam', 'Ruangan asal', 'Ruangan tujuan', 'Tanggal pengajuan', 'Rencana kembali', 'Tanggal kirim bukti pengembalian', 'Tanggal diverifikasi Sarpras', 'Ketepatan pengembalian', 'Alasan']
   const loanExportRows = ownLoans.map((loan) => [
-    items.find((item) => item.id === loan.itemId)?.name ?? 'Barang', loan.requesterName, loanStatusLabel(loan.status), String(loan.quantity),
+    items.find((item) => item.id === loan.itemId)?.name ?? loan.itemNameSnapshot ?? 'Barang', loan.requesterName, loanStatusLabel(loan.status), String(loan.quantity),
     rooms.find((room) => room.id === loan.sourceRoomId)?.name ?? 'Ruangan', rooms.find((room) => room.id === loan.destinationRoomId)?.name ?? 'Ruangan',
     new Date(loan.createdAt).toLocaleDateString('id-ID'), formatShortDate(loan.expectedReturnDate),
     loan.returnSubmittedAt ? new Date(loan.returnSubmittedAt).toLocaleString('id-ID') : 'Belum dikirim',
@@ -77,6 +96,21 @@ export function GuruPeminjamanBarang({ role, userId, rooms, items, loans, now, o
   const loanExportScope = role === 'guru' ? 'riwayat-saya' : role
   const waitingForGuru = role === 'guru' ? ownLoans.filter((loan) => loan.status === 'dipinjam'
     || (loan.status === 'ditolak' && !loan.revisionDeclinedAt && withinRevisionWindow(loan.createdAt, loan.revisionDeclinedAt))).length : 0
+  // Memilih atau melepas semua peminjaman yang dapat diarsipkan pada halaman ini.
+  function togglePagedLoanArchiveSelection() {
+    setSelectedLoanArchiveIds((current) => allArchivableLoansOnPageSelected
+      ? current.filter((id) => !archivableLoansOnPage.some((loan) => loan.id === id))
+      : [...new Set([...current, ...archivableLoansOnPage.map((loan) => loan.id)])])
+  }
+
+  // Mengirim satu batch arsip dengan satu alasan untuk seluruh peminjaman terpilih.
+  async function archiveSelectedLoans() {
+    if (!visibleSelectedLoanArchiveIds.length) return
+    if (await onArchiveBatch('loan', visibleSelectedLoanArchiveIds)) {
+      setSelectedLoanArchiveIds((current) => current.filter((id) => !visibleSelectedLoanArchiveIds.includes(id)))
+    }
+  }
+
   function toggleArchivedLoanSelection(loanId: string) {
     setSelectedLoanIds((current) => current.includes(loanId) ? current.filter((id) => id !== loanId) : [...current, loanId])
   }
@@ -142,8 +176,8 @@ export function GuruPeminjamanBarang({ role, userId, rooms, items, loans, now, o
       <div className="field-full"><button className="button button-primary" disabled={submitting || sourceItems.length === 0}>{submitting ? 'Mengirim…' : 'Kirim pengajuan'}</button></div>
     </div></form>}
     {/* Daftar menggabungkan data peminjaman, bukti, rekomendasi, dan tombol sesuai tahap/role. */}
-    <section className="panel review-section"><div className="panel-heading"><div><h3>{role === 'guru' ? 'Pengajuan saya' : showArchivedHistory ? 'Arsip peminjaman' : 'Daftar peminjaman'}</h3><p>Alur: Guru mengajukan, Sarpras memverifikasi, Kepala Sekolah menyetujui, lalu Sarpras mencatat peminjaman dan memverifikasi pengembalian.</p></div><div className="booking-history-actions">{role !== 'guru' && <button className="button button-quiet" type="button" onClick={() => { setShowArchivedHistory((value) => !value); setSelectedLoanIds([]) }}>{showArchivedHistory ? 'Lihat riwayat aktif' : 'Lihat arsip'}</button>}{role === 'admin' && showArchivedHistory && selectableArchivedLoans.length > 0 && <><label className="booking-select-control"><input type="checkbox" checked={allArchivedLoansSelected} onChange={toggleAllArchivedLoanSelection} aria-label="Pilih semua arsip peminjaman" /><span>Pilih semua</span></label><button className="button button-danger" type="button" onClick={() => { void deleteSelectedArchivedLoans() }} disabled={selectedArchivedLoanIds.length === 0}><Trash2 size={15} />Hapus terpilih{selectedArchivedLoanIds.length ? ` (${selectedArchivedLoanIds.length})` : ''}</button></>}<ReportExportActions title="Riwayat peminjaman barang" filename={`riwayat-peminjaman-${loanExportScope}-${today}.xlsx`} columns={loanExportColumns} rows={loanExportRows} /></div></div>
-      {ownLoans.length === 0 ? <EmptyState icon={Archive} title="Belum ada peminjaman" description={role === 'guru' ? 'Isi formulir untuk mengajukan peminjaman barang.' : 'Pengajuan Guru akan tampil di sini.'} /> : <div className="review-list">{ownLoans.map((loan) => { const item = items.find((row) => row.id === loan.itemId); const sourceRoom = rooms.find((room) => room.id === loan.sourceRoomId); const destinationRoom = rooms.find((room) => room.id === loan.destinationRoomId); const source = sourceRoom?.name ?? 'Ruangan sudah dihapus'; const destination = destinationRoom?.name ?? 'Ruangan sudah dihapus'; const referencesAvailable = Boolean(item && sourceRoom && destinationRoom); const lateDays = loanLateDays(loan.expectedReturnDate, loan.returnSubmittedAt ?? loan.returnedAt, loan.status, now); return <article className="review-item" key={loan.id}><div className="review-item-copy"><div className="ticket-number-line">{role === 'admin' && showArchivedHistory && <label className="booking-select-control"><input type="checkbox" checked={selectedArchivedLoanIds.includes(loan.id)} onChange={() => toggleArchivedLoanSelection(loan.id)} aria-label={`Pilih arsip peminjaman ${item?.name ?? 'barang'} oleh ${loan.requesterName}`} /></label>}<span className={loan.status === 'dipinjam' || loan.status === 'menunggu_verifikasi_kembali' ? 'status status-gold' : statusClass(loan.status)}>{loan.isArchived ? 'Diarsipkan' : loanStatusLabel(loan.status)}</span>{lateDays > 0 && <span className="status status-danger">Terlambat {lateDays} hari</span>}</div><h4>{item?.name ?? 'Barang'}</h4><p>{loan.quantity} unit · {source} ke {destination} · rencana kembali {formatShortDate(loan.expectedReturnDate)}</p><p>{loan.reason}</p>{loan.decisionNote && <p>{loan.decisionNote}</p>}{loan.returnPhotos && loan.returnPhotos.length > 0 && <div className="loan-return-photos"><strong>Foto bukti pengembalian</strong><div>{loan.returnPhotos.map((photo, index) => <button key={photo.path} type="button" className="loan-return-photo" onClick={() => onOpenPhoto(`Bukti pengembalian ${item?.name ?? 'barang'}`, loan.returnPhotos!, index)}><img src={photo.url} alt={photo.name} /><span>{photo.name}</span></button>)}</div></div>}{role === 'guru' && loan.requestedBy === userId && <GuruRevisiLaporan createdAt={loan.createdAt} declinedAt={loan.revisionDeclinedAt} eligible={loan.status === 'ditolak' && referencesAvailable} blockedReason={!referencesAvailable ? 'Barang atau ruangan sudah dihapus, revisi tidak tersedia.' : undefined} onRevise={() => onStartRevision(loan)} onDecline={() => onDeclineRevision(loan)} />}</div><div className="review-item-actions">
+    <section className="panel review-section"><div className="panel-heading"><div><h3>{role === 'guru' ? 'Pengajuan saya' : showArchivedHistory ? 'Arsip peminjaman' : 'Daftar peminjaman'}</h3><p>Alur: Guru mengajukan, Sarpras memverifikasi, Kepala Sekolah menyetujui, lalu Sarpras mencatat peminjaman dan memverifikasi pengembalian.</p></div><div className="booking-history-actions">{role !== 'guru' && <button className="button button-quiet" type="button" onClick={() => { setShowArchivedHistory((value) => !value); setSelectedLoanIds([]); setSelectedLoanArchiveIds([]); setLoanListPage(1) }}>{showArchivedHistory ? 'Lihat riwayat aktif' : 'Lihat arsip'}</button>}{canBulkArchiveLoans && !showArchivedHistory && archivableLoans.length > 0 && <><label className="booking-select-control"><input type="checkbox" checked={allArchivableLoansOnPageSelected} onChange={togglePagedLoanArchiveSelection} aria-label="Pilih semua peminjaman yang dapat diarsipkan pada halaman ini" /><span>Pilih halaman</span></label><button className="button button-quiet" type="button" onClick={() => { void archiveSelectedLoans() }} disabled={!visibleSelectedLoanArchiveIds.length}><Archive size={15} />Arsipkan terpilih{visibleSelectedLoanArchiveIds.length ? ` (${visibleSelectedLoanArchiveIds.length})` : ''}</button></>}{role === 'admin' && showArchivedHistory && selectableArchivedLoans.length > 0 && <><label className="booking-select-control"><input type="checkbox" checked={allArchivedLoansSelected} onChange={toggleAllArchivedLoanSelection} aria-label="Pilih semua arsip peminjaman" /><span>Pilih semua</span></label><button className="button button-danger" type="button" onClick={() => { void deleteSelectedArchivedLoans() }} disabled={selectedArchivedLoanIds.length === 0}><Trash2 size={15} />Hapus terpilih{selectedArchivedLoanIds.length ? ` (${selectedArchivedLoanIds.length})` : ''}</button></>}<ReportExportActions title="Riwayat peminjaman barang" filename={`riwayat-peminjaman-${loanExportScope}-${today}.xlsx`} columns={loanExportColumns} rows={loanExportRows} /></div></div>
+      {ownLoans.length === 0 ? <EmptyState icon={Archive} title="Belum ada peminjaman" description={role === 'guru' ? 'Isi formulir untuk mengajukan peminjaman barang.' : 'Pengajuan Guru akan tampil di sini.'} /> : <div className="review-list">{pagedOwnLoans.map((loan) => { const item = items.find((row) => row.id === loan.itemId); const sourceRoom = rooms.find((room) => room.id === loan.sourceRoomId); const destinationRoom = rooms.find((room) => room.id === loan.destinationRoomId); const source = sourceRoom?.name ?? 'Ruangan sudah dihapus'; const destination = destinationRoom?.name ?? 'Ruangan sudah dihapus'; const referencesAvailable = Boolean(item && sourceRoom && destinationRoom); const lateDays = loanLateDays(loan.expectedReturnDate, loan.returnSubmittedAt ?? loan.returnedAt, loan.status, now); return <article className="review-item" key={loan.id}><div className="review-item-copy"><div className="ticket-number-line">{canBulkArchiveLoans && !showArchivedHistory && archivableLoansOnPage.some((row) => row.id === loan.id) && <label className="booking-select-control"><input type="checkbox" checked={visibleSelectedLoanArchiveIds.includes(loan.id)} onChange={() => setSelectedLoanArchiveIds((current) => current.includes(loan.id) ? current.filter((id) => id !== loan.id) : [...current, loan.id])} aria-label={`Pilih peminjaman ${item?.name ?? 'barang'} oleh ${loan.requesterName}`} /><span>Pilih</span></label>}{role === 'admin' && showArchivedHistory && <label className="booking-select-control"><input type="checkbox" checked={selectedArchivedLoanIds.includes(loan.id)} onChange={() => toggleArchivedLoanSelection(loan.id)} aria-label={`Pilih arsip peminjaman ${item?.name ?? 'barang'} oleh ${loan.requesterName}`} /></label>}<span className={loan.status === 'dipinjam' || loan.status === 'menunggu_verifikasi_kembali' ? 'status status-gold' : statusClass(loan.status)}>{loan.isArchived ? 'Diarsipkan' : loanStatusLabel(loan.status)}</span>{lateDays > 0 && <span className="status status-danger">Terlambat {lateDays} hari</span>}</div><h4>{item?.name ?? loan.itemNameSnapshot ?? 'Barang'}</h4><p>{loan.quantity} unit · {source} ke {destination} · rencana kembali {formatShortDate(loan.expectedReturnDate)}</p><p>{loan.reason}</p>{loan.decisionNote && <p>{loan.decisionNote}</p>}{loan.returnPhotos && loan.returnPhotos.length > 0 && <div className="loan-return-photos"><strong>Foto bukti pengembalian</strong><div>{loan.returnPhotos.map((photo, index) => <button key={photo.path} type="button" className="loan-return-photo" onClick={() => onOpenPhoto(`Bukti pengembalian ${item?.name ?? 'barang'}`, loan.returnPhotos!, index)}><img src={photo.url} alt={photo.name} /><span>{photo.name}</span></button>)}</div></div>}{role === 'guru' && loan.requestedBy === userId && <GuruRevisiLaporan createdAt={loan.createdAt} declinedAt={loan.revisionDeclinedAt} eligible={loan.status === 'ditolak' && referencesAvailable} blockedReason={!referencesAvailable ? 'Barang atau ruangan sudah dihapus, revisi tidak tersedia.' : undefined} onRevise={() => onStartRevision(loan)} onDecline={() => onDeclineRevision(loan)} />}</div><div className="review-item-actions">
         {role === 'sarpras' && loan.status === 'diajukan' && <><button className="button button-primary" onClick={() => onTransition(loan.id, 'verifikasi_sarpras')}>Mulai verifikasi</button><button className="button button-quiet" onClick={() => onTransition(loan.id, 'ditolak')}>Tolak</button></>}
         {loan.sarprasReportPath && <button className="button button-quiet" type="button" onClick={() => onReadReport(loan.sarprasReportPath, `Rekomendasi peminjaman ${item?.name ?? 'barang'}.pdf`)}>Lihat PDF rekomendasi</button>}
         {role === 'sarpras' && loan.status === 'verifikasi_sarpras' && <><button className="button button-primary" type="button" onClick={() => onPrepareRecommendation(loan)}>Siapkan PDF &amp; kirim ke Kepala Sekolah</button><button className="button button-quiet" type="button" onClick={() => onTransition(loan.id, 'ditolak')}>Tolak</button></>}
@@ -154,6 +188,7 @@ export function GuruPeminjamanBarang({ role, userId, rooms, items, loans, now, o
         {(role === 'sarpras' || role === 'admin') && ['dikembalikan', 'ditolak'].includes(loan.status) && <button className="button button-quiet" type="button" onClick={() => { void onArchiveHistory('loan', loan.id, !loan.isArchived) }}>{loan.isArchived ? 'Pulihkan arsip' : 'Arsipkan'}</button>}
         {role === 'admin' && showArchivedHistory && <button className="button button-danger" type="button" onClick={() => { void onDeleteHistory('loan', [loan.id]) }}><Trash2 size={15} />Hapus permanen</button>}
       </div></article>})}</div>}
+      {ownLoans.length > 0 && <KontrolPaginasi totalItems={ownLoans.length} currentPage={activeLoanListPage} pageSize={loanListPageSize} onPageChange={setLoanListPage} label="Halaman daftar peminjaman" />}
     </section>
     {/* Dialog mengumpulkan foto bukti sebelum pengajuan pengembalian dikirim ke Sarpras. */}
     {returnTarget && <div className="document-overlay report-overlay" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget && !returnSubmitting) setReturnTarget(null) }}>

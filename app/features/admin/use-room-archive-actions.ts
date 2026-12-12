@@ -166,6 +166,30 @@ export function useRoomArchiveActions({
     announce(archive ? 'Entri diarsipkan dan tetap tersimpan di Supabase.' : 'Entri dipulihkan ke daftar aktif.')
   }
 
+  // Mengarsipkan beberapa entri audit ruangan dengan satu alasan dan event per entri.
+  async function archiveRoomDeletionAuditEntriesBatch(auditIds: number[]) {
+    if (!supabase || !profile || !['sarpras', 'admin'].includes(profile.role) || auditIds.length === 0) return false
+    const reason = (await dialogs.prompt({
+      title: `Arsipkan ${auditIds.length} entri penghapusan ruangan`,
+      message: 'Entri tetap tersimpan di Supabase. Tuliskan satu alasan untuk semua entri terpilih.',
+      inputLabel: 'Alasan, minimal 5 karakter', minLength: 5,
+      minLengthMessage: 'Alasan pengarsipan minimal 5 karakter.',
+    }))?.trim()
+    if (!reason || reason.length < 5) return false
+    const { data: savedRows, error } = await supabase.rpc('archive_room_deletion_audit_entries_batch', {
+      p_audit_ids: auditIds, p_reason: reason,
+    })
+    if (error || !savedRows) {
+      announce(error ? formatActionError(error, 'Entri audit ruangan gagal diarsipkan.') : 'Supabase tidak mengonfirmasi pengarsipan batch.')
+      return false
+    }
+    setRoomDeletionAudit((previous) => previous.map((entry) => auditIds.includes(entry.id) ? {
+      ...entry, isArchived: true, archivedAt: new Date().toISOString(), archivedBy: profile.id, archiveReason: reason,
+    } : entry))
+    announce(`${savedRows.length} entri audit ruangan berhasil diarsipkan.`)
+    return true
+  }
+
   // Admin hanya dapat menyembunyikan entri yang sudah diarsipkan; record audit tidak dihapus.
   async function hideRoomDeletionAuditEntry(auditId: number) {
     if (!supabase || profile?.role !== 'admin') return
@@ -202,5 +226,5 @@ export function useRoomArchiveActions({
     announce('Entri arsip dihapus dari daftar aplikasi. Data dan catatan audit tetap tersimpan di Supabase.')
   }
 
-  return { getRoomArchiveBlockers, setRoomArchived, deleteRoom, archiveRoomDeletionAuditEntry, hideRoomDeletionAuditEntry }
+  return { getRoomArchiveBlockers, setRoomArchived, deleteRoom, archiveRoomDeletionAuditEntry, archiveRoomDeletionAuditEntriesBatch, hideRoomDeletionAuditEntry }
 }

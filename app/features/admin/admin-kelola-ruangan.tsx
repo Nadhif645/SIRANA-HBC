@@ -3,6 +3,7 @@
 import { useState, type FormEvent } from 'react'
 import { Archive, Building2, Clock3, FileText, Plus, RotateCcw, Trash2 } from 'lucide-react'
 import { EmptyState } from '@/app/components/empty-state'
+import { KontrolPaginasi } from '@/app/components/kontrol-paginasi'
 import { PageIntro } from '@/app/components/page-intro'
 import { ReportExportActions } from '@/app/features/laporan/laporan-ekspor'
 
@@ -16,6 +17,7 @@ export function AdminKelolaRuangan({
   deletionAuditError,
   onHideDeletionAuditEntry,
   onArchiveDeletionAuditEntry,
+  onArchiveDeletionAuditEntriesBatch,
   now,
   onToggle,
   onAdd,
@@ -37,6 +39,7 @@ export function AdminKelolaRuangan({
   deletionAuditError: string
   onHideDeletionAuditEntry: (id: number) => Promise<void>
   onArchiveDeletionAuditEntry: (id: number, archive: boolean) => Promise<void>
+  onArchiveDeletionAuditEntriesBatch: (ids: number[]) => Promise<boolean>
   now: number
   onToggle: (id: string) => void
   onAdd: (event: FormEvent<HTMLFormElement>) => void
@@ -54,8 +57,33 @@ export function AdminKelolaRuangan({
 }) {
   const [editingRoomId, setEditingRoomId] = useState<string | null>(null)
   const [showArchivedDeletionAudit, setShowArchivedDeletionAudit] = useState(false)
+  const [selectedDeletionAuditIds, setSelectedDeletionAuditIds] = useState<number[]>([])
+  // Menentukan halaman aktif pada daftar audit dengan maksimal sepuluh baris.
+  const [deletionAuditPage, setDeletionAuditPage] = useState(1)
   // Filter ini memisahkan entri audit aktif dari entri yang telah diarsipkan.
   const visibleDeletionAudit = deletionAudit.filter((entry) => entry.isArchived === showArchivedDeletionAudit)
+  const deletionAuditPageSize = 10
+  const deletionAuditPageCount = Math.max(1, Math.ceil(visibleDeletionAudit.length / deletionAuditPageSize))
+  const activeDeletionAuditPage = Math.min(deletionAuditPage, deletionAuditPageCount)
+  const pagedDeletionAudit = visibleDeletionAudit.slice((activeDeletionAuditPage - 1) * deletionAuditPageSize, activeDeletionAuditPage * deletionAuditPageSize)
+  const selectableDeletionAudit = !showArchivedDeletionAudit ? visibleDeletionAudit.filter((entry) => !entry.isArchived) : []
+  const selectableDeletionAuditOnPage = pagedDeletionAudit.filter((entry) => selectableDeletionAudit.some((eligible) => eligible.id === entry.id))
+  const visibleSelectedDeletionAuditIds = selectedDeletionAuditIds.filter((id) => visibleDeletionAudit.some((entry) => entry.id === id && !entry.isArchived))
+  const allSelectableDeletionAuditSelected = selectableDeletionAuditOnPage.length > 0 && selectableDeletionAuditOnPage.every((entry) => visibleSelectedDeletionAuditIds.includes(entry.id))
+
+  // Select atau lepas seluruh entri aktif pada halaman yang sedang dibaca.
+  function toggleAllDeletionAuditOnPage() {
+    setSelectedDeletionAuditIds((current) => allSelectableDeletionAuditSelected
+      ? current.filter((id) => !selectableDeletionAuditOnPage.some((entry) => entry.id === id))
+      : [...new Set([...current, ...selectableDeletionAuditOnPage.map((entry) => entry.id)])])
+  }
+
+  // Semua entri pilihan memakai satu alasan melalui RPC batch.
+  async function archiveSelectedDeletionAudit() {
+    if (visibleSelectedDeletionAuditIds.length && await onArchiveDeletionAuditEntriesBatch(visibleSelectedDeletionAuditIds)) {
+      setSelectedDeletionAuditIds((current) => current.filter((id) => !visibleSelectedDeletionAuditIds.includes(id)))
+    }
+  }
 
   // Tutup mode edit hanya setelah halaman induk mengonfirmasi penyimpanan berhasil.
   async function submitRoomEdit(roomId: string, event: FormEvent<HTMLFormElement>) {
@@ -118,11 +146,13 @@ export function AdminKelolaRuangan({
       <section className="panel review-section">
         <div className="panel-heading"><div><h3>Daftar penghapusan permanen ruangan</h3><p>Snapshot data ruangan sebelum dihapus, alasan, Admin yang menghapus, dan waktu tindakan. Daftar ini dapat dilihat Sarpras dan Admin.</p></div>
           <div className="dataset-item-actions">
-            <button className="button button-quiet" type="button" aria-pressed={showArchivedDeletionAudit} onClick={() => setShowArchivedDeletionAudit((value) => !value)}>{showArchivedDeletionAudit ? 'Lihat daftar aktif' : 'Lihat arsip'}</button>
+            <button className="button button-quiet" type="button" aria-pressed={showArchivedDeletionAudit} onClick={() => { setShowArchivedDeletionAudit((value) => !value); setSelectedDeletionAuditIds([]); setDeletionAuditPage(1) }}>{showArchivedDeletionAudit ? 'Lihat daftar aktif' : 'Lihat arsip'}</button>
             <ReportExportActions title={`Daftar penghapusan ruangan${showArchivedDeletionAudit ? ', arsip' : ''}`} filename={`daftar-penghapusan-ruangan-${showArchivedDeletionAudit ? 'arsip-' : ''}${todayLocal()}.xlsx`} columns={['Waktu', 'Nama ruangan', 'Kode', 'Lokasi', 'Kapasitas', 'Fasilitas', 'Alasan hapus', 'Pelaku', 'Status daftar', 'Alasan arsip']} rows={visibleDeletionAudit.map((entry) => [new Date(entry.occurredAt).toLocaleString('id-ID'), entry.roomName, entry.roomCode, String(entry.beforeData.location ?? ''), String(entry.beforeData.capacity ?? ''), String(entry.beforeData.facilities ?? ''), entry.reason, entry.actorName, entry.isArchived ? 'Diarsipkan' : 'Aktif', entry.archiveReason ?? ''])} />
           </div>
         </div>
-        {deletionAuditError ? <p className="auth-message auth-error" role="alert">{deletionAuditError}</p> : visibleDeletionAudit.length === 0 ? <EmptyState icon={FileText} title={showArchivedDeletionAudit ? 'Belum ada entri yang diarsipkan' : 'Belum ada ruangan yang dihapus permanen'} description={showArchivedDeletionAudit ? 'Entri yang diarsipkan Sarpras atau Admin akan muncul di sini.' : 'Catatan penghapusan permanen akan muncul di daftar ini.'} /> : <div className="table-wrap"><table><thead><tr><th scope="col">Waktu</th><th scope="col">Nama ruangan</th><th scope="col">Kode</th><th scope="col">Lokasi</th><th scope="col">Kapasitas</th><th scope="col">Alasan hapus</th><th scope="col">Pelaku</th><th scope="col">Peran</th>{showArchivedDeletionAudit && <th scope="col">Alasan arsip</th>}<th scope="col">Status</th><th scope="col">Kelola</th></tr></thead><tbody>{visibleDeletionAudit.map((entry) => <tr key={entry.id}><td>{new Date(entry.occurredAt).toLocaleString('id-ID')}</td><td>{entry.roomName}</td><td>{entry.roomCode}</td><td>{String(entry.beforeData.location ?? '')}</td><td>{String(entry.beforeData.capacity ?? '')}</td><td>{entry.reason}</td><td>{entry.actorName}</td><td>Admin</td>{showArchivedDeletionAudit && <td>{entry.archiveReason ?? '—'}</td>}<td>{entry.isArchived ? 'Diarsipkan' : 'Aktif'}</td><td><div className="dataset-item-actions"><button className="table-action" type="button" onClick={() => { void onArchiveDeletionAuditEntry(entry.id, !entry.isArchived) }}>{entry.isArchived ? 'Pulihkan' : 'Arsipkan'}</button>{role === 'admin' && entry.isArchived && <button className="table-action table-action-danger" type="button" onClick={() => { void onHideDeletionAuditEntry(entry.id) }}>Hapus dari daftar</button>}</div></td></tr>)}</tbody></table></div>}
+        {!showArchivedDeletionAudit && selectableDeletionAudit.length > 0 && <div className="ticket-bulk-actions"><label className="booking-select-control"><input type="checkbox" checked={allSelectableDeletionAuditSelected} onChange={toggleAllDeletionAuditOnPage} aria-label="Pilih semua entri aktif pada halaman ini" /><span>Pilih halaman</span></label><button className="button button-quiet" type="button" onClick={() => { void archiveSelectedDeletionAudit() }} disabled={!visibleSelectedDeletionAuditIds.length}>Arsipkan terpilih{visibleSelectedDeletionAuditIds.length ? ` (${visibleSelectedDeletionAuditIds.length})` : ''}</button></div>}
+        {deletionAuditError ? <p className="auth-message auth-error" role="alert">{deletionAuditError}</p> : visibleDeletionAudit.length === 0 ? <EmptyState icon={FileText} title={showArchivedDeletionAudit ? 'Belum ada entri yang diarsipkan' : 'Belum ada ruangan yang dihapus permanen'} description={showArchivedDeletionAudit ? 'Entri yang diarsipkan Sarpras atau Admin akan muncul di sini.' : 'Catatan penghapusan permanen akan muncul di daftar ini.'} /> : <div className="table-wrap"><table><thead><tr>{!showArchivedDeletionAudit && <th scope="col"><span className="visually-hidden">Pilih</span></th>}<th scope="col">Waktu</th><th scope="col">Nama ruangan</th><th scope="col">Kode</th><th scope="col">Lokasi</th><th scope="col">Kapasitas</th><th scope="col">Alasan hapus</th><th scope="col">Pelaku</th><th scope="col">Peran</th>{showArchivedDeletionAudit && <th scope="col">Alasan arsip</th>}<th scope="col">Status</th><th scope="col">Kelola</th></tr></thead><tbody>{pagedDeletionAudit.map((entry) => <tr key={entry.id}>{!showArchivedDeletionAudit && <td className="booking-select-cell">{!entry.isArchived && <input type="checkbox" checked={visibleSelectedDeletionAuditIds.includes(entry.id)} onChange={() => setSelectedDeletionAuditIds((current) => current.includes(entry.id) ? current.filter((id) => id !== entry.id) : [...current, entry.id])} aria-label={`Pilih audit penghapusan ruangan ${entry.roomName}`} />}</td>}<td>{new Date(entry.occurredAt).toLocaleString('id-ID')}</td><td>{entry.roomName}</td><td>{entry.roomCode}</td><td>{String(entry.beforeData.location ?? '')}</td><td>{String(entry.beforeData.capacity ?? '')}</td><td>{entry.reason}</td><td>{entry.actorName}</td><td>Admin</td>{showArchivedDeletionAudit && <td>{entry.archiveReason ?? '—'}</td>}<td>{entry.isArchived ? 'Diarsipkan' : 'Aktif'}</td><td><div className="dataset-item-actions"><button className="table-action" type="button" onClick={() => { void onArchiveDeletionAuditEntry(entry.id, !entry.isArchived) }}>{entry.isArchived ? 'Pulihkan' : 'Arsipkan'}</button>{role === 'admin' && entry.isArchived && <button className="table-action table-action-danger" type="button" onClick={() => { void onHideDeletionAuditEntry(entry.id) }}>Hapus dari daftar</button>}</div></td></tr>)}</tbody></table></div>}
+        {!deletionAuditError && visibleDeletionAudit.length > 0 && <KontrolPaginasi totalItems={visibleDeletionAudit.length} currentPage={activeDeletionAuditPage} pageSize={deletionAuditPageSize} onPageChange={setDeletionAuditPage} label="Halaman daftar penghapusan ruangan" />}
       </section>
       {/* Form ini membuat ruangan baru dan mengisi posisi denah awal. */}
       <section className="panel form-panel room-add-panel">

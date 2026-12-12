@@ -7,6 +7,8 @@ export type LoanStatus = 'diajukan' | 'verifikasi_sarpras' | 'menunggu_kepsek' |
 export interface ItemLoan {
   id: string
   itemId: string
+  // Menjaga nama barang pada riwayat walau data inventarisnya dihapus permanen.
+  itemNameSnapshot?: string | null
   sourceRoomId: string
   destinationRoomId: string
   requestedBy: string

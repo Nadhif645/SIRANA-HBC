@@ -56,6 +56,63 @@ export function useArchiveHistoryActions({
   }
 
 
+  // Mengarsipkan beberapa laporan sekaligus; trigger basis data membuat audit tiap laporan.
+  async function archiveDamageTicketsBatch(ticketIds: string[]) {
+    if (!supabase || !profile || !['admin', 'sarpras'].includes(profile.role) || ticketIds.length === 0) return false
+    const reason = (await dialogs.prompt({
+      title: `Arsipkan ${ticketIds.length} laporan kerusakan`,
+      message: 'Tuliskan satu alasan untuk seluruh laporan yang dipilih.',
+      inputLabel: 'Alasan, minimal 5 karakter', minLength: 5,
+      minLengthMessage: 'Alasan pengarsipan minimal 5 karakter.',
+    }))?.trim()
+    if (!reason || reason.length < 5) return false
+    const { data: savedRows, error } = await supabase.rpc('archive_damage_tickets_batch', {
+      p_ticket_ids: ticketIds, p_reason: reason,
+    })
+    if (error || !savedRows) {
+      announce(error ? formatActionError(error, 'Laporan gagal diarsipkan.') : 'Supabase tidak mengonfirmasi pengarsipan batch.')
+      return false
+    }
+    setData((previous) => ({
+      ...previous,
+      tickets: previous.tickets.map((ticket) => ticketIds.includes(ticket.id) ? { ...ticket, isArchived: true } : ticket),
+    }))
+    const { data: auditRows } = await supabase.from('damage_ticket_audit')
+      .select('id,ticket_id,ticket_number,action,actor_role,reason,occurred_at')
+      .in('ticket_id', ticketIds).order('occurred_at', { ascending: false })
+    if (auditRows) setTicketAudit((previous) => [
+      ...(auditRows as TicketAuditEntry[]),
+      ...previous.filter((entry) => !ticketIds.includes(entry.ticket_id)),
+    ])
+    announce(`${savedRows.length} laporan kerusakan berhasil diarsipkan dan dicatat.`)
+    return true
+  }
+
+  // Mengarsipkan beberapa booking atau peminjaman dengan satu alasan dan audit per record.
+  async function archiveWorkflowHistoryBatch(kind: 'booking' | 'loan' | 'procurement', recordIds: string[]) {
+    if (!supabase || !profile || !['sarpras', 'admin'].includes(profile.role) || recordIds.length === 0) return false
+    const reason = (await dialogs.prompt({
+      title: `Arsipkan ${recordIds.length} ${kind === 'booking' ? 'booking' : kind === 'loan' ? 'peminjaman' : 'rekomendasi pengadaan'}`,
+      message: 'Tuliskan satu alasan untuk seluruh data yang dipilih.',
+      inputLabel: 'Alasan, minimal 5 karakter', minLength: 5,
+      minLengthMessage: 'Alasan pengarsipan minimal 5 karakter.',
+    }))?.trim()
+    if (!reason || reason.length < 5) return false
+    const { data: savedRows, error } = await supabase.rpc('archive_workflow_history_batch', {
+      p_entity_kind: kind, p_record_ids: recordIds, p_reason: reason,
+    })
+    if (error || !savedRows) {
+      announce(error ? formatActionError(error, 'Riwayat gagal diarsipkan.') : 'Supabase tidak mengonfirmasi pengarsipan batch.')
+      return false
+    }
+    const metadata = { isArchived: true, archivedAt: new Date().toISOString(), archiveReason: reason }
+    if (kind === 'booking') setData((previous) => ({ ...previous, bookings: previous.bookings.map((row) => recordIds.includes(row.id) ? { ...row, ...metadata } : row) }))
+    if (kind === 'loan') setItemLoans((previous) => previous.map((row) => recordIds.includes(row.id) ? { ...row, ...metadata } : row))
+    if (kind === 'procurement') setProcurementRequests((previous) => previous.map((row) => recordIds.includes(row.id) ? { ...row, ...metadata } : row))
+    announce(`${savedRows.length} ${kind === 'booking' ? 'booking' : kind === 'loan' ? 'peminjaman' : 'rekomendasi pengadaan'} berhasil diarsipkan.`)
+    return true
+  }
+
   // Arsip/pemulihan booking, pinjaman, atau pengadaan menggunakan fungsi database yang sama.
   async function archiveWorkflowHistory(kind: Exclude<ManagedHistoryKind, 'revision_archive'>, recordId: string, archive: boolean) {
     if (!supabase || !profile || !['sarpras', 'admin'].includes(profile.role)) return
@@ -164,6 +221,33 @@ export function useArchiveHistoryActions({
     return true
   }
 
+  // Mengarsipkan beberapa riwayat sekaligus dengan satu alasan dan audit per baris.
+  async function archiveInventoryStockHistoryBatch(historyIds: number[]) {
+    if (!supabase || !profile || !['sarpras', 'admin'].includes(profile.role) || historyIds.length === 0) return false
+    const reason = (await dialogs.prompt({
+      title: `Arsipkan ${historyIds.length} riwayat perubahan stok`,
+      message: 'Tuliskan satu alasan untuk seluruh riwayat yang dipilih.',
+      inputLabel: 'Alasan, minimal 5 karakter', minLength: 5,
+      minLengthMessage: 'Alasan pengarsipan minimal 5 karakter.',
+    }))?.trim()
+    if (!reason || reason.length < 5) return false
+    const { data: savedRows, error } = await supabase.rpc('archive_inventory_stock_history_batch', {
+      p_history_ids: historyIds, p_reason: reason,
+    })
+    if (error || !savedRows) {
+      announce(error ? formatActionError(error, 'Riwayat stok gagal diarsipkan.') : 'Supabase tidak mengonfirmasi pengarsipan riwayat.')
+      return false
+    }
+    // Ambil ID dari hasil RPC untuk memperbarui hanya riwayat yang tersimpan.
+    const savedIds = new Set((savedRows as { id: number }[]).map((row) => Number(row.id)))
+    setInventoryStockHistory((previous) => previous.map((entry) => savedIds.has(entry.id) ? {
+      ...entry, isArchived: true, archivedAt: new Date().toISOString(),
+      archivedBy: profile.id, archiveReason: reason,
+    } : entry))
+    announce(`${savedIds.size} riwayat perubahan stok berhasil diarsipkan.`)
+    return true
+  }
+
   // Menghapus riwayat stok hanya untuk Admin setelah alasan dan konfirmasi DELETE.
   async function deleteInventoryStockHistory(historyId: number) {
     if (!supabase || profile?.role !== 'admin') return false
@@ -196,5 +280,38 @@ export function useArchiveHistoryActions({
     return true
   }
 
-  return { setTicketArchived, archiveWorkflowHistory, deleteArchivedHistory, archiveInventoryStockHistory, deleteInventoryStockHistory }
+  // Menghapus beberapa riwayat stok dengan satu alasan dan konfirmasi, sambil mempertahankan audit per baris.
+  async function deleteInventoryStockHistoryBatch(historyIds: number[]) {
+    if (!supabase || profile?.role !== 'admin' || historyIds.length === 0) return false
+    const reason = (await dialogs.prompt({
+      title: `Hapus ${historyIds.length} riwayat stok permanen`,
+      message: 'Penghapusan akan dicatat di log audit untuk setiap riwayat. Tuliskan satu alasan untuk semua pilihan.',
+      inputLabel: 'Alasan penghapusan, minimal 5 karakter', minLength: 5,
+      minLengthMessage: 'Alasan penghapusan minimal 5 karakter.',
+    }))?.trim()
+    if (!reason || reason.length < 5) return false
+    const confirmation = await dialogs.prompt({
+      title: 'Konfirmasi penghapusan permanen',
+      message: `Sebanyak ${historyIds.length} riwayat akan dihapus. Ketik DELETE persis untuk melanjutkan.`,
+      inputLabel: 'Ketik DELETE', minLength: 6,
+      minLengthMessage: 'Ketik DELETE persis untuk mengonfirmasi.',
+    })
+    if (confirmation !== 'DELETE') {
+      announce('Penghapusan dibatalkan. Konfirmasi harus persis DELETE.')
+      return false
+    }
+    const { data: deletedIds, error } = await supabase.rpc('admin_delete_inventory_stock_history_batch', {
+      p_history_ids: historyIds, p_reason: reason, p_confirmation: confirmation,
+    })
+    if (error || !deletedIds) {
+      announce(error ? formatActionError(error, 'Riwayat stok gagal dihapus.') : 'Supabase tidak mengonfirmasi penghapusan batch.')
+      return false
+    }
+    const savedIds = new Set(deletedIds as number[])
+    setInventoryStockHistory((previous) => previous.filter((entry) => !savedIds.has(entry.id)))
+    announce(`${savedIds.size} riwayat perubahan stok dihapus permanen dan dicatat di log audit.`)
+    return true
+  }
+
+  return { setTicketArchived, archiveDamageTicketsBatch, archiveWorkflowHistory, archiveWorkflowHistoryBatch, deleteArchivedHistory, archiveInventoryStockHistory, archiveInventoryStockHistoryBatch, deleteInventoryStockHistory, deleteInventoryStockHistoryBatch }
 }

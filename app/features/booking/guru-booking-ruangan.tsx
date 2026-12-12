@@ -4,6 +4,7 @@ import Image from 'next/image'
 import { Building2, CalendarDays, ShieldCheck, Trash2, Upload } from 'lucide-react'
 import { useAppDialogs } from '@/app/dialog-provider'
 import { EmptyState } from '@/app/components/empty-state'
+import { KontrolPaginasi } from '@/app/components/kontrol-paginasi'
 import { PageIntro } from '@/app/components/page-intro'
 import { GuruRevisiLaporan } from '@/app/features/guru/guru-revisi-laporan'
 import { ReportExportActions } from '@/app/features/laporan/laporan-ekspor'
@@ -39,6 +40,7 @@ export function GuruBookingRuangan({
   onCancel,
   onDeleteBookings,
   onArchiveHistory,
+  onArchiveBatch,
   onReadLetter,
   onReadReport,
   onStartRevision,
@@ -70,6 +72,7 @@ export function GuruBookingRuangan({
   onCancel: (id: string) => void
   onDeleteBookings: (ids: string[]) => Promise<boolean>
   onArchiveHistory: (kind: 'booking', id: string, archive: boolean) => Promise<void>
+  onArchiveBatch: (kind: 'booking' | 'loan', ids: string[]) => Promise<boolean>
   onReadLetter: (booking: Booking) => void
   onReadReport: (path: string | null, name: string) => void
   onStartRevision: (booking: Booking) => void
@@ -93,8 +96,11 @@ export function GuruBookingRuangan({
   const canRequest = role === 'guru'
   const isAdmin = role === 'admin'
   const [selectedBookingIds, setSelectedBookingIds] = useState<string[]>([])
+  const [selectedArchiveBookingIds, setSelectedArchiveBookingIds] = useState<string[]>([])
   const [deletingBookings, setDeletingBookings] = useState(false)
   const [showArchivedHistory, setShowArchivedHistory] = useState(false)
+  // Menentukan halaman aktif pada daftar pengajuan booking dengan batas sepuluh baris.
+  const [bookingListPage, setBookingListPage] = useState(1)
   const [slotSelectionAnchor, setSlotSelectionAnchor] = useState<string | null>(null)
   const [selectedSlotRange, setSelectedSlotRange] = useState<{ start: string; end: string } | null>(null)
   const [slotSelectionPrevious, setSlotSelectionPrevious] = useState<{ start: string; end: string } | null>(null)
@@ -167,6 +173,10 @@ export function GuruBookingRuangan({
   const userBookings = (canRequest ? bookings.filter((booking) => booking.requesterId === requesterId) : bookings)
     .filter((booking) => canRequest || Boolean(booking.isArchived) === showArchivedHistory)
     .sort((a, b) => a.date.localeCompare(b.date) || a.start.localeCompare(b.start))
+  const bookingListPageSize = 10
+  const bookingListPageCount = Math.max(1, Math.ceil(userBookings.length / bookingListPageSize))
+  const activeBookingListPage = Math.min(bookingListPage, bookingListPageCount)
+  const pagedUserBookings = userBookings.slice((activeBookingListPage - 1) * bookingListPageSize, activeBookingListPage * bookingListPageSize)
   const exportableBookings = userBookings.filter((booking) => booking.createdAt)
   const exportColumns = ['Ruangan', 'Lokasi', 'Pengaju', 'Tanggal', 'Mulai', 'Selesai', 'Kapasitas', 'Keperluan', 'Nama surat', 'Status', 'Catatan penolakan']
   const exportRows = exportableBookings.map((booking) => {
@@ -217,8 +227,28 @@ export function GuruBookingRuangan({
   }))
   const assignedRoomIds = new Set(floorplanAreas.flatMap((area) => area.room ? [area.room.id] : []))
   const unmappedFloorplanRooms = roomsOnFloor.filter((room) => !assignedRoomIds.has(room.id))
+  const archivableBookings = !canRequest && !showArchivedHistory && (role === 'sarpras' || isAdmin)
+    ? userBookings.filter((booking) => ['disetujui', 'ditolak', 'dibatalkan'].includes(booking.status) && !booking.isArchived)
+    : []
+  const archivableBookingsOnPage = pagedUserBookings.filter((booking) => archivableBookings.some((eligible) => eligible.id === booking.id))
+  const visibleSelectedArchiveBookingIds = selectedArchiveBookingIds.filter((id) => userBookings.some((booking) => booking.id === id && !booking.isArchived && ['disetujui', 'ditolak', 'dibatalkan'].includes(booking.status)))
+  const allArchivableBookingsOnPageSelected = archivableBookingsOnPage.length > 0 && archivableBookingsOnPage.every((booking) => visibleSelectedArchiveBookingIds.includes(booking.id))
   const allBookingsSelected = userBookings.length > 0 && userBookings.every((booking) => selectedBookingIds.includes(booking.id))
   const visibleSelectedBookingIds = selectedBookingIds.filter((id) => userBookings.some((booking) => booking.id === id))
+
+  // Pilihan batch hanya mencakup booking terminal yang terlihat di halaman aktif.
+  function toggleAllArchivableBookingsOnPage() {
+    setSelectedArchiveBookingIds((current) => allArchivableBookingsOnPageSelected
+      ? current.filter((id) => !archivableBookingsOnPage.some((booking) => booking.id === id))
+      : [...new Set([...current, ...archivableBookingsOnPage.map((booking) => booking.id)])])
+  }
+
+  // Satu alasan digunakan untuk semua booking terpilih dan backend memprosesnya atomik.
+  async function archiveSelectedBookings() {
+    if (visibleSelectedArchiveBookingIds.length && await onArchiveBatch('booking', visibleSelectedArchiveBookingIds)) {
+      setSelectedArchiveBookingIds((current) => current.filter((id) => !visibleSelectedArchiveBookingIds.includes(id)))
+    }
+  }
 
   function toggleBookingSelection(bookingId: string) {
     setSelectedBookingIds((current) => current.includes(bookingId)
@@ -378,15 +408,16 @@ export function GuruBookingRuangan({
 
       {/* Riwayat menyediakan ekspor, arsip, dokumen, pembatalan, dan tindakan sesuai peran. */}
       <section className="panel booking-history-panel">
-        <div className="panel-heading"><div><h3>{canRequest ? 'Pengajuan saya' : showArchivedHistory ? 'Arsip booking' : 'Daftar pengajuan booking'}</h3><p>Status rekomendasi, persetujuan, dan dokumen booking</p></div><div className="booking-history-actions">{!canRequest && <button className="button button-quiet" type="button" onClick={() => { setShowArchivedHistory((value) => !value); setSelectedBookingIds([]) }}>{showArchivedHistory ? 'Lihat riwayat aktif' : 'Lihat arsip'}</button>}<ReportExportActions title="Booking ruangan" filename={`booking-ruangan-${today}.xlsx`} columns={exportColumns} rows={exportRows} />{isAdmin && showArchivedHistory && userBookings.length > 0 && <button className="button button-danger" onClick={deleteSelectedBookings} disabled={visibleSelectedBookingIds.length === 0 || deletingBookings}><Trash2 size={15} />{deletingBookings ? 'Menghapus…' : `Hapus terpilih${visibleSelectedBookingIds.length > 0 ? ` (${visibleSelectedBookingIds.length})` : ''}`}</button>}</div></div>
+        <div className="panel-heading"><div><h3>{canRequest ? 'Pengajuan saya' : showArchivedHistory ? 'Arsip booking' : 'Daftar pengajuan booking'}</h3><p>Status rekomendasi, persetujuan, dan dokumen booking</p></div><div className="booking-history-actions">{!canRequest && !showArchivedHistory && archivableBookings.length > 0 && <><label className="booking-select-control"><input type="checkbox" checked={allArchivableBookingsOnPageSelected} onChange={toggleAllArchivableBookingsOnPage} aria-label="Pilih semua booking yang dapat diarsipkan pada halaman ini" /><span>Pilih halaman</span></label><button className="button button-quiet" type="button" onClick={() => { void archiveSelectedBookings() }} disabled={!visibleSelectedArchiveBookingIds.length}>Arsipkan terpilih{visibleSelectedArchiveBookingIds.length ? ` (${visibleSelectedArchiveBookingIds.length})` : ''}</button></>}{!canRequest && <button className="button button-quiet" type="button" onClick={() => { setShowArchivedHistory((value) => !value); setSelectedBookingIds([]); setSelectedArchiveBookingIds([]); setBookingListPage(1) }}>{showArchivedHistory ? 'Lihat riwayat aktif' : 'Lihat arsip'}</button>}<ReportExportActions title="Booking ruangan" filename={`booking-ruangan-${today}.xlsx`} columns={exportColumns} rows={exportRows} />{isAdmin && showArchivedHistory && userBookings.length > 0 && <button className="button button-danger" onClick={deleteSelectedBookings} disabled={visibleSelectedBookingIds.length === 0 || deletingBookings}><Trash2 size={15} />{deletingBookings ? 'Menghapus…' : `Hapus terpilih${visibleSelectedBookingIds.length > 0 ? ` (${visibleSelectedBookingIds.length})` : ''}`}</button>}</div></div>
         {userBookings.length === 0 ? (
           <EmptyState icon={CalendarDays} title="Belum ada pengajuan booking" description="Permintaan booking akan muncul setelah diajukan." />
         ) : (
-          <div className="table-wrap"><table><thead><tr><th>Ruangan</th><th>Pengaju</th><th>Tanggal</th><th>Waktu</th><th>Keperluan</th><th>Status</th>{isAdmin && showArchivedHistory && <th><label className="booking-select-control"><input type="checkbox" checked={allBookingsSelected} onChange={toggleAllBookingSelection} aria-label="Pilih semua booking arsip" /><span>Pilih</span></label></th>}<th>PDF</th>{canRequest && <><th>Revisi</th><th>Aksi</th></>}{!canRequest && (role === 'sarpras' || isAdmin) && <th>Kelola</th>}</tr></thead>
-            <tbody>{userBookings.map((booking) => {
+          <div className="table-wrap"><table><thead><tr><th>Ruangan</th><th>Pengaju</th><th>Tanggal</th><th>Waktu</th><th>Keperluan</th><th>Status</th>{!canRequest && !showArchivedHistory && <th scope="col">Pilih</th>}{isAdmin && showArchivedHistory && <th><label className="booking-select-control"><input type="checkbox" checked={allBookingsSelected} onChange={toggleAllBookingSelection} aria-label="Pilih semua booking arsip" /><span>Pilih</span></label></th>}<th>PDF</th>{canRequest && <><th>Revisi</th><th>Aksi</th></>}{!canRequest && (role === 'sarpras' || isAdmin) && <th>Kelola</th>}</tr></thead>
+            <tbody>{pagedUserBookings.map((booking) => {
               const room = rooms.find((item) => item.id === booking.roomId)
               const roomExists = Boolean(room)
               return <tr key={booking.id}>
+                {!canRequest && !showArchivedHistory && <td className="booking-select-cell">{archivableBookingsOnPage.some((row) => row.id === booking.id) && <input type="checkbox" checked={visibleSelectedArchiveBookingIds.includes(booking.id)} onChange={() => setSelectedArchiveBookingIds((current) => current.includes(booking.id) ? current.filter((id) => id !== booking.id) : [...current, booking.id])} aria-label={`Pilih booking ${booking.requester}, ${formatDate(booking.date)} pukul ${booking.start} untuk diarsipkan`} />}</td>}
                 <td><strong>{room?.name ?? booking.roomNameSnapshot ?? 'Ruangan sudah dihapus'}</strong><small>{room?.location ?? (booking.roomNameSnapshot ? 'Riwayat ruangan yang sudah dihapus' : '')}</small></td>
                 <td>{booking.requester}</td>
                 <td>{formatDate(booking.date)}</td>
@@ -402,6 +433,7 @@ export function GuruBookingRuangan({
             })}</tbody>
           </table></div>
         )}
+        {userBookings.length > 0 && <KontrolPaginasi totalItems={userBookings.length} currentPage={activeBookingListPage} pageSize={bookingListPageSize} onPageChange={setBookingListPage} label="Halaman daftar pengajuan booking" />}
       </section>
 
       {/* Ringkasan terakhir menampilkan status setiap ruangan, termasuk okupansi yang sedang berjalan. */}
