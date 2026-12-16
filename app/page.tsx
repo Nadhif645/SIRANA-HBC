@@ -331,7 +331,7 @@ export default function HomePage() {
     setBookingCapacity,
     announce,
   })
-  const { submitTicket, updateTicket } = useDamageTicketActions({
+  const { submitTicket, updateTicket, isSubmittingTicket } = useDamageTicketActions({
     data,
     profile: profile ? { id: profile.id, fullName: profile.fullName, role: profile.role } : null,
     authUser,
@@ -524,7 +524,7 @@ export default function HomePage() {
                 />
               )}
               {view === 'new-ticket' && role === 'guru' && (
-                <GuruLaporanKerusakan rooms={data.rooms} inventoryItems={inventoryItems} photo={photo} onPhotoChange={handlePhoto} onRemovePhoto={removePhoto} onSubmit={submitTicket} />
+                <GuruLaporanKerusakan rooms={data.rooms} inventoryItems={inventoryItems} photo={photo} onPhotoChange={handlePhoto} onRemovePhoto={removePhoto} onSubmit={submitTicket} submitting={isSubmittingTicket} />
               )}
               {view === 'booking' && (
                 <GuruBookingRuangan

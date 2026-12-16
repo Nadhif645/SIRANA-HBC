@@ -1,5 +1,5 @@
 // Mengelola pengajuan laporan kerusakan dan pembaruan statusnya.
-import type { Dispatch, FormEvent, SetStateAction } from 'react'
+import { useRef, useState, type Dispatch, type FormEvent, type SetStateAction } from 'react'
 import type { SidebarView } from '@/app/components/navigasi-samping'
 import { useAppDialogs } from '@/app/dialog-provider'
 import { formatActionError } from '@/app/features/shared/utilitas-status-dan-pesan-error'
@@ -41,10 +41,24 @@ export function useDamageTicketActions({
   announce: (message: string) => void
 }) {
   const dialogs = useAppDialogs()
+  const submitInFlight = useRef(false)
+  const [isSubmittingTicket, setIsSubmittingTicket] = useState(false)
 
   // Validasi isian dan foto, unggah bukti, simpan laporan, lalu sinkronkan daftar lokal.
   async function submitTicket(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
+    if (submitInFlight.current) return
+    submitInFlight.current = true
+    setIsSubmittingTicket(true)
+    try {
+      await submitTicketRecord(event)
+    } finally {
+      submitInFlight.current = false
+      setIsSubmittingTicket(false)
+    }
+  }
+
+  async function submitTicketRecord(event: FormEvent<HTMLFormElement>) {
     if (photo.length === 0) {
       announce('Lampirkan minimal 1 foto dokumentasi sebelum mengirim laporan.')
       return
@@ -191,5 +205,5 @@ export function useDamageTicketActions({
     announce(`Status laporan disimpan: ${ticketLabels[status]}.`)
   }
 
-  return { submitTicket, updateTicket }
+  return { submitTicket, updateTicket, isSubmittingTicket }
 }

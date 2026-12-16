@@ -14,6 +14,7 @@ interface GuruLaporanKerusakanProps {
   onPhotoChange: (event: ChangeEvent<HTMLInputElement>) => void
   onRemovePhoto: (index: number) => void
   onSubmit: (event: FormEvent<HTMLFormElement>) => void
+  submitting: boolean
 }
 
 export function GuruLaporanKerusakan({
@@ -23,6 +24,7 @@ export function GuruLaporanKerusakan({
   onPhotoChange,
   onRemovePhoto,
   onSubmit,
+  submitting,
 }: GuruLaporanKerusakanProps) {
   // Form hanya menawarkan ruangan aktif yang berstatus tersedia agar laporan terkait lokasi yang masih dapat digunakan.
   const availableRooms = rooms.filter((room) => !room.isArchived && room.status === 'tersedia')
@@ -105,7 +107,7 @@ export function GuruLaporanKerusakan({
           </figure>)}</div>}
         </div>
         <div className="form-note"><CircleHelp size={16} />Laporan akan diteruskan kepada Wakasek Sarpras untuk diverifikasi.</div>
-        <div className="form-footer"><span>{availableRooms.length > 0 ? 'Kolom bertanda * wajib diisi.' : 'Laporan belum dapat dibuat karena belum ada ruangan yang dikonfirmasi tersedia.'}</span><button className="button button-primary" type="submit" disabled={availableRooms.length === 0}><FilePlus2 size={16} />Kirim laporan</button></div>
+        <div className="form-footer"><span>{availableRooms.length > 0 ? 'Kolom bertanda * wajib diisi.' : 'Laporan belum dapat dibuat karena belum ada ruangan yang dikonfirmasi tersedia.'}</span><button className="button button-primary" type="submit" disabled={availableRooms.length === 0 || submitting}><FilePlus2 size={16} />{submitting ? 'Mengirim…' : 'Kirim laporan'}</button></div>
       </form>
     </div>
   )
