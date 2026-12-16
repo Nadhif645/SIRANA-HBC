@@ -13,6 +13,7 @@ type DialogRequest = {
   initialValue?: string
   minLength?: number
   minLengthMessage?: string
+  positiveInteger?: boolean
   matchValue?: string
   matchLabel?: string
 }
@@ -140,6 +141,7 @@ export function AppDialogProvider({ children }: { children: ReactNode }) {
       return
     }
     const answer = inputValue.trim()
+    if (dialog.positiveInteger && (!/^[1-9]\d*$/.test(answer) || !Number.isSafeInteger(Number(answer)))) return
     if (!answer) {
       setInputError('Kolom ini wajib diisi.')
       return
@@ -166,11 +168,11 @@ export function AppDialogProvider({ children }: { children: ReactNode }) {
           <form onSubmit={submit}>
             <h2>{dialog.title}</h2>
             <p id="app-dialog-message">{dialog.message}</p>
-            {dialog.kind === 'prompt' && <label className="field app-dialog-input"><span>{dialog.inputLabel ?? 'Isian'}</span><input autoFocus value={inputValue} onChange={(event) => { setInputValue(event.target.value); setInputError('') }} placeholder={dialog.placeholder} aria-invalid={Boolean(inputError)} aria-describedby={inputError ? 'app-dialog-error' : undefined} /></label>}
+            {dialog.kind === 'prompt' && <label className="field app-dialog-input"><span>{dialog.inputLabel ?? 'Isian'}</span><input autoFocus type="text" inputMode={dialog.positiveInteger ? 'numeric' : undefined} pattern={dialog.positiveInteger ? '[0-9]*' : undefined} value={inputValue} onChange={(event) => { const nextValue = event.target.value; if (dialog.positiveInteger && nextValue !== '' && (!/^\d+$/.test(nextValue) || Number(nextValue) < 1)) return; setInputValue(nextValue); setInputError('') }} placeholder={dialog.placeholder} aria-invalid={Boolean(inputError)} aria-describedby={inputError ? 'app-dialog-error' : undefined} /></label>}
             {inputError && <p className="app-dialog-error" id="app-dialog-error" role="alert">{inputError}</p>}
             <footer>
               {dialog.kind !== 'alert' && <button className="button button-quiet" type="button" onClick={() => finish(null)}>Batal</button>}
-              <button className="button button-primary" type="submit">{dialog.kind === 'alert' ? <><Check size={15} />Tutup</> : dialog.kind === 'confirm' ? 'Lanjutkan' : 'Simpan'}</button>
+              <button className="button button-primary" type="submit" disabled={dialog.kind === 'prompt' && dialog.positiveInteger && (!/^[1-9]\d*$/.test(inputValue) || !Number.isSafeInteger(Number(inputValue)))}>{dialog.kind === 'alert' ? <><Check size={15} />Tutup</> : dialog.kind === 'confirm' ? 'Lanjutkan' : 'Simpan'}</button>
             </footer>
           </form>
         </section>

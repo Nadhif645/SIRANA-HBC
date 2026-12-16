@@ -61,8 +61,8 @@ export function SarprasDataset({ role, userId, rooms, inventoryItems, itemLoans,
   const [addingItem, setAddingItem] = useState(false)
   // Kepala Sekolah boleh mengelola Qty/stok minimum dan arsip, tetapi bukan mengajukan pengadaan.
   const isManager = role === 'admin' || role === 'sarpras' || role === 'kepsek'
-  const canSubmitProcurement = role === 'admin' || role === 'sarpras'
-  const canAddItem = canSubmitProcurement
+  const canSubmitProcurement = role === 'sarpras'
+  const canAddItem = role === 'admin' || role === 'sarpras'
   const canManageStockHistory = role === 'admin' || role === 'sarpras'
   const visibleRooms = selectedRoom === 'all' ? rooms : rooms.filter((room) => room.id === selectedRoom)
   const exportTitle = selectedRoom === 'all' ? 'Dataset barang, semua ruangan' : `Dataset barang, ${visibleRooms[0]?.name ?? 'ruangan'}`
@@ -133,7 +133,7 @@ export function SarprasDataset({ role, userId, rooms, inventoryItems, itemLoans,
     event.preventDefault()
     const name = newItemName.trim()
     const quantity = Number(newItemQuantity)
-    if (!activeNewRoomId || !name || !Number.isInteger(quantity) || quantity < 0) return
+    if (!activeNewRoomId || !name || !Number.isSafeInteger(quantity) || quantity < 1) return
     setAddingItem(true)
     try {
       if (await onAddItem(activeNewRoomId, name, quantity)) {
@@ -271,9 +271,9 @@ export function SarprasDataset({ role, userId, rooms, inventoryItems, itemLoans,
           </label>
           <label className="field">
             <span>Qty</span>
-            <input type="number" min="0" step="1" value={newItemQuantity} onChange={(event) => setNewItemQuantity(event.target.value)} required />
+            <input type="number" min="1" step="1" value={newItemQuantity} onChange={(event) => { const nextValue = event.target.value; if (nextValue !== '' && (!/^\d+$/.test(nextValue) || Number(nextValue) < 1)) return; setNewItemQuantity(nextValue) }} required />
           </label>
-          <button className="button button-primary" type="submit" disabled={addingItem || rooms.length === 0}><Plus size={15} />Tambah barang</button>
+          <button className="button button-primary" type="submit" disabled={addingItem || rooms.length === 0 || !/^[1-9]\d*$/.test(newItemQuantity) || !Number.isSafeInteger(Number(newItemQuantity))}><Plus size={15} />Tambah barang</button>
         </form>}
 
         <div className="dataset-room-list">
@@ -308,7 +308,7 @@ export function SarprasDataset({ role, userId, rooms, inventoryItems, itemLoans,
                         <td>{isManager ? <input className="dataset-quantity-input" aria-label={`Stok minimum ${item.name}`} type="number" min="0" step="1" value={minimumValue} onChange={(event) => setMinimumDrafts((current) => ({ ...current, [item.id]: event.target.value }))} /> : item.minimumStock}</td>
                         {isManager && <td><div className="dataset-item-actions">
                           <button className="table-action" type="button" disabled={!rowValid || savingItemId !== null} onClick={() => saveInventoryItem(item, parsedQuantity, parsedMinimum)}>{savingItemId === item.id ? 'Menyimpan…' : 'Simpan'}</button>
-                          {canSubmitProcurement && item.minimumStock > 0 && item.currentQuantity !== null && item.currentQuantity <= item.minimumStock && !procurementRequests.some((request) => request.itemId === item.id && ['menunggu_kepsek', 'disetujui'].includes(request.status)) && <button className="table-action" type="button" onClick={async () => { const quantityText = await dialogs.prompt({ title: 'Ajukan pengadaan', message: `Masukkan jumlah pengadaan untuk ${item.name}.`, inputLabel: 'Jumlah barang' }); if (quantityText === null) return; const quantity = Number(quantityText); if (!Number.isInteger(quantity) || quantity < 1) { await dialogs.alert('Jumlah pengadaan harus berupa bilangan bulat lebih dari 0.'); return; } const reason = await dialogs.prompt({ title: 'Alasan pengadaan', message: 'Jelaskan alasan pengadaan barang.', inputLabel: 'Alasan, minimal 5 karakter', minLength: 5, minLengthMessage: 'Pengajuan belum dapat dilanjutkan. Alasan harus berisi minimal 5 karakter.' }); if (reason && Number.isInteger(quantity) && quantity > 0) await onSubmitProcurement(item, quantity, reason.trim()) }}>Ajukan pengadaan</button>}
+                          {canSubmitProcurement && item.minimumStock > 0 && item.currentQuantity !== null && item.currentQuantity <= item.minimumStock && !procurementRequests.some((request) => request.itemId === item.id && ['menunggu_kepsek', 'disetujui'].includes(request.status)) && <button className="table-action" type="button" onClick={async () => { const quantityText = await dialogs.prompt({ title: 'Ajukan pengadaan', message: `Masukkan jumlah pengadaan untuk ${item.name}.`, inputLabel: 'Jumlah barang', positiveInteger: true }); if (quantityText === null) return; const quantity = Number(quantityText); const reason = await dialogs.prompt({ title: 'Alasan pengadaan', message: 'Jelaskan alasan pengadaan barang.', inputLabel: 'Alasan, minimal 5 karakter', minLength: 5, minLengthMessage: 'Pengajuan belum dapat dilanjutkan. Alasan harus berisi minimal 5 karakter.' }); if (reason && Number.isInteger(quantity) && quantity > 0) await onSubmitProcurement(item, quantity, reason.trim()) }}>Ajukan pengadaan</button>}
                                                     <button className="table-action table-action-danger" type="button" disabled={savingItemId !== null} title={item.activeDamagedQuantity > 0 || item.activeLoanedQuantity > 0 ? 'Selesaikan kerusakan atau peminjaman aktif sebelum mengarsipkan barang.' : undefined} onClick={() => removeItem(item, room.name)}>Arsip barang</button>
                         </div></td>}
                       </tr>

@@ -287,7 +287,7 @@ export function useInventoryProcurementActions({
 
   // Catat usulan pengadaan beserta kondisi stok saat pengajuan sebagai data pembanding.
   async function submitProcurement(item: InventoryItem, requestedQuantity: number, reason: string) {
-    if (!supabase || !profile) return false
+    if (!supabase || !profile || profile.role !== 'sarpras' || !Number.isSafeInteger(requestedQuantity) || requestedQuantity < 1) return false
     const { data: saved, error } = await supabase.from('inventory_procurement_requests').insert({
       item_id: item.id, requested_by: profile.id, requested_quantity: requestedQuantity,
       stock_at_request: item.currentQuantity, minimum_stock_at_request: item.minimumStock, reason,
